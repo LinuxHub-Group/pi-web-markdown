@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The bundled shell is driven from Rust; the reader page is a local HTTP origin with no Tauri IPC permissions.",
+  "windows": ["main"],
+  "permissions": []
+}

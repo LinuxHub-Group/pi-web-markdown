@@ -1,0 +1,183 @@
+name: Build & Release Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave empty to use v<package.json version>)"
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "Create / update the GitHub Release"
+        required: true
+        default: true
+        type: boolean
+      draft:
+        description: "Create the Release as a draft"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Resolve and validate version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+
+          const read = (p) => fs.readFileSync(p, "utf8");
+          const pkg = JSON.parse(read("package.json"));
+          const pkgLock = JSON.parse(read("package-lock.json"));
+          const tauriConf = JSON.parse(read("src-tauri/tauri.conf.json"));
+          const cargoToml = read("src-tauri/Cargo.toml");
+          const cargoLock = read("src-tauri/Cargo.lock");
+
+          const versions = {
+            "package.json": pkg.version,
+            "package-lock.json": pkgLock.version,
+            "package-lock.json (packages.root)": pkgLock.packages?.[""]?.version,
+            "src-tauri/tauri.conf.json": tauriConf.version,
+            "src-tauri/Cargo.toml": (cargoToml.match(/^version\s*=\s*"([^"]+)"/m) || [])[1],
+            "src-tauri/Cargo.lock": (cargoLock.match(/name = "pi-web-markdown"\r?\nversion = "([^"]+)"/) || [])[1],
+          };
+
+          const expected = pkg.version;
+          const bad = Object.entries(versions).filter(([, v]) => v !== expected);
+          if (!expected || bad.length > 0) {
+            console.error("Version mismatch; bump every file to the same version first:");
+            for (const [file, v] of Object.entries(versions)) {
+              console.error(`  ${file}: ${v ?? "(missing)"}${v === expected ? "" : "  <-- differs"}`);
+            }
+            process.exit(1);
+          }
+
+          const defaultTag = `v${expected}`;
+          const inputTag = (process.env.INPUT_TAG || "").trim();
+          const tag = inputTag || defaultTag;
+          if (tag !== defaultTag) {
+            console.error(`Tag "${tag}" does not match the project version "${expected}" (expected "${defaultTag}").`);
+            console.error("Bump the version files, commit, and tag that commit, or use the matching tag.");
+            process.exit(1);
+          }
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${expected}\n`);
+          console.log(`Building Pi Web MarkDown ${expected} (tag ${tag})`);
+          NODE
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Build portable exe
+        run: npm run pack:desktop
+
+      # Copy the portable exe before the bundling pass below, which patches the
+      # built exe with installer type metadata.
+      - name: Stage portable build
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "package\PiWebMarkDown" | Out-Null
+          Copy-Item "src-tauri\target\release\pi-web-markdown.exe" "package\PiWebMarkDown\PiWebMarkDown.exe"
+          Copy-Item README.md, LICENSE "package\PiWebMarkDown\"
+          Compress-Archive -Path "package\PiWebMarkDown" `
+            -DestinationPath "package\PiWebMarkDown-$env:TAG-win32-x64-portable.zip" -Force
+
+      - name: Build NSIS installer
+        run: npm run pack:installer
+
+      - name: Stage installer
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem "src-tauri\target\release\bundle\nsis\*-setup.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer not found under src-tauri\target\release\bundle\nsis" }
+          Copy-Item $installer.FullName "package\PiWebMarkDown-$env:TAG-win32-x64-setup.exe"
+          Get-ChildItem package -Recurse | Select-Object FullName, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PiWebMarkDown-win32-x64
+          path: package/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PiWebMarkDown-win32-x64
+          path: dist
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          ls -lR dist
+          assets=(
+            "dist/PiWebMarkDown/PiWebMarkDown.exe"
+            "dist/PiWebMarkDown-$TAG-win32-x64-portable.zip"
+            "dist/PiWebMarkDown-$TAG-win32-x64-setup.exe"
+          )
+          for asset in "${assets[@]}"; do
+            test -f "$asset" || { echo "Missing release asset: $asset"; exit 1; }
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; updating its assets"
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            flags=()
+            if [ "$DRAFT" = "true" ]; then
+              flags+=(--draft)
+            fi
+            gh release create "$TAG" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Pi Web MarkDown $TAG" \
+              --generate-notes \
+              "${flags[@]}"
+          fi
+          gh release view "$TAG" --json url,isDraft,tagName,assets

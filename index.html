@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <title>Pi Web MarkDown</title>
+    <script>
+      (function () {
+        var themes = ["auto", "light", "mist", "lilac", "sand", "rose", "dark", "pine", "dusk", "ember", "slate", "contrast-light", "contrast-dark", "zenburn"];
+        var darks = ["dark", "pine", "dusk", "ember", "slate", "contrast-dark", "zenburn"];
+        var t = "auto";
+        try {
+          var s = localStorage.getItem("pi-theme");
+          if (themes.indexOf(s) !== -1) t = s;
+        } catch (e) {}
+        if (t === "auto") t = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        var r = document.documentElement;
+        r.dataset.theme = t;
+        r.classList.toggle("dark", darks.indexOf(t) !== -1);
+        try {
+          var w = Number(localStorage.getItem("pi-chat-content-width"));
+          if (w >= 820 && w <= 2000) r.style.setProperty("--chat-content-max-width", w + "px");
+          var f = Number(localStorage.getItem("pi-chat-content-font-size"));
+          if (f >= 12 && f <= 24) r.style.setProperty("--chat-content-font-size", f + "px");
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

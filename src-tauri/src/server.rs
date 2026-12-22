@@ -1,0 +1,1261 @@
+//! Embedded local web server for the Tauri desktop app.
+//!
+//! Replaces the bundled `node.exe` + `server.mjs` sidecar: serves the built UI
+//! and the same file API (`/api/info`, `/api/tree`, `/api/file`, `/api/files/...`,
+//! `/api/watch`) directly from the app process on a loopback port.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+use std::fs as stdfs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, OriginalUri, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::{Json, Router};
+use futures_util::stream::{self, StreamExt};
+use include_dir::{include_dir, Dir};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use percent_encoding::percent_decode_str;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::broadcast;
+use tokio_util::io::ReaderStream;
+
+/// Built UI, embedded at compile time so the executable is self-contained.
+static DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources/dist");
+
+const DEFAULT_PORT: u16 = 46753;
+const PORT_SCAN_RANGE: u16 = 40;
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".hg",
+    ".svn",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+];
+const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TREE_ENTRIES: usize = 20000;
+
+// ---------- helpers ----------
+
+fn clean_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+fn canonical_clean(path: &Path) -> PathBuf {
+    clean_path(stdfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+fn to_posix(path: &Path) -> String {
+    to_posix_str(&path.to_string_lossy())
+}
+
+fn to_posix_str(text: &str) -> String {
+    let text = text.replace('\\', "/");
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        text
+    }
+}
+
+fn root_name_of(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
+fn comps_equal(a: &Component<'_>, b: &Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// Whether `path` is `root` itself or lies below it (case-insensitive on Windows).
+fn path_inside(root: &Path, path: &Path) -> bool {
+    relative_posix(root, path).is_some()
+}
+
+/// Path of `path` relative to `root` in posix form, or `None` when outside.
+fn relative_posix(root: &Path, path: &Path) -> Option<String> {
+    let root_comps: Vec<Component<'_>> = root.components().collect();
+    let path_comps: Vec<Component<'_>> = path.components().collect();
+    if path_comps.len() < root_comps.len() {
+        return None;
+    }
+    if !root_comps
+        .iter()
+        .zip(path_comps.iter())
+        .all(|(a, b)| comps_equal(a, b))
+    {
+        return None;
+    }
+    let rest: Vec<String> = path_comps[root_comps.len()..]
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some(rest.join("/"))
+}
+
+fn is_abs_like(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\'))
+        || text.starts_with("//")
+        || text.starts_with('/')
+        || text.starts_with("\\\\")
+}
+
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    Some(out)
+}
+
+/// Resolve a client path (relative to root or absolute). Confinement to the
+/// allowed folders happens after canonicalization in `canonical_inside`.
+fn resolve_candidate(root: &Path, input: &str) -> Option<PathBuf> {
+    if input.is_empty() {
+        return None;
+    }
+    let cleaned = input.replace('\\', "/");
+    let candidate = if is_abs_like(&cleaned) {
+        PathBuf::from(&cleaned)
+    } else {
+        root.join(&cleaned)
+    };
+    normalize_lexical(&candidate)
+}
+
+fn decode_component(text: &str) -> Option<String> {
+    percent_decode_str(text)
+        .decode_utf8()
+        .ok()
+        .map(|value| value.into_owned())
+}
+
+fn json_response(status: StatusCode, payload: Value) -> Response {
+    let mut response = (status, Json(payload)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    json_response(status, json!({ "error": message }))
+}
+
+fn text_response(status: StatusCode, message: &'static str) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        message,
+    )
+        .into_response()
+}
+
+// ---------- file metadata helpers ----------
+
+fn base_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn ext_of_name(name: &str) -> String {
+    let base = name.to_ascii_lowercase();
+    match base.rfind('.') {
+        Some(index) if index > 0 => base[index + 1..].to_string(),
+        _ => base,
+    }
+}
+
+fn ext_of_path(path: &Path) -> String {
+    ext_of_name(&base_name(path))
+}
+
+fn language_of(name: &str) -> &'static str {
+    let base = name.to_ascii_lowercase();
+    if base == "dockerfile" {
+        return "dockerfile";
+    }
+    if base == "makefile" || base == "gnumakefile" {
+        return "makefile";
+    }
+    if base == "cmakelists.txt" {
+        return "cmake";
+    }
+    let ext = match base.rfind('.') {
+        Some(index) => base[index + 1..].to_string(),
+        None => base,
+    };
+    match ext.as_str() {
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" => "javascript",
+        "jsx" => "jsx",
+        "py" => "python",
+        "rb" => "ruby",
+        "php" => "php",
+        "lua" => "lua",
+        "pl" => "perl",
+        "r" => "r",
+        "go" => "go",
+        "rs" => "rust",
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "swift" => "swift",
+        "scala" => "scala",
+        "groovy" | "gradle" => "groovy",
+        "dart" => "dart",
+        "zig" => "zig",
+        "c" | "h" => "c",
+        "cpp" | "hpp" => "cpp",
+        "cs" => "csharp",
+        "mm" => "objectivec",
+        "ex" | "exs" => "elixir",
+        "hs" => "haskell",
+        "ml" => "ocaml",
+        "clj" => "clojure",
+        "nix" => "nix",
+        "html" | "htm" => "html",
+        "vue" | "svelte" | "astro" => "markup",
+        "css" => "css",
+        "scss" => "scss",
+        "less" => "less",
+        "json" | "jsonl" => "json",
+        "yaml" | "yml" => "yaml",
+        "toml" => "toml",
+        "ini" | "cfg" => "ini",
+        "properties" => "properties",
+        "xml" => "xml",
+        "md" | "mdx" => "markdown",
+        "tex" => "latex",
+        "sh" | "bash" | "zsh" | "fish" => "bash",
+        "ps1" | "psm1" => "powershell",
+        "bat" | "cmd" => "batch",
+        "sql" => "sql",
+        "graphql" | "gql" => "graphql",
+        "proto" => "protobuf",
+        "dockerfile" => "dockerfile",
+        "tf" | "hcl" => "hcl",
+        "diff" | "patch" => "diff",
+        "env" | "gitignore" => "bash",
+        "txt" | "log" | "csv" | "tsv" => "text",
+        "cmake" => "cmake",
+        _ => "text",
+    }
+}
+
+fn is_markdown_ext(ext: &str) -> bool {
+    matches!(ext, "md" | "markdown" | "mdown" | "mkd" | "mdx")
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico" | "svg")
+}
+
+fn is_audio_ext(ext: &str) -> bool {
+    matches!(ext, "mp3" | "wav" | "ogg" | "m4a" | "flac")
+}
+
+fn is_video_ext(ext: &str) -> bool {
+    matches!(ext, "mp4" | "webm" | "mov")
+}
+
+fn content_type_for(path: &Path) -> &'static str {
+    match ext_of_path(path).as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "pdf" => "application/pdf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "wasm" => "application/wasm",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn mtime_ms(meta: &stdfs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_probably_binary(buf: &[u8]) -> bool {
+    let n = buf.len().min(8000);
+    if n == 0 {
+        return false;
+    }
+    let mut suspicious = 0usize;
+    for &b in &buf[..n] {
+        if b == 0 {
+            return true;
+        }
+        if b < 7 || (b > 13 && b < 32 && b != 27) {
+            suspicious += 1;
+        }
+    }
+    suspicious as f64 / n as f64 > 0.3
+}
+
+// ---------- tree ----------
+
+#[derive(Serialize)]
+struct TreeEntry {
+    name: String,
+    path: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    children: Option<Vec<TreeEntry>>,
+}
+
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let si = i;
+            while i < a.len() && a[i].is_ascii_digit() {
+                i += 1;
+            }
+            let sj = j;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let na: String = a[si..i].iter().filter(|c| **c != '0').collect();
+            let nb: String = b[sj..j].iter().filter(|c| **c != '0').collect();
+            match na.len().cmp(&nb.len()).then_with(|| na.cmp(&nb)) {
+                Ordering::Equal => {}
+                other => return other,
+            }
+        } else {
+            if a[i] != b[j] {
+                return a[i].cmp(&b[j]);
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn walk_tree(abs: &Path, rel: &str, counter: &mut usize) -> Vec<TreeEntry> {
+    let Ok(reader) = stdfs::read_dir(abs) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<TreeEntry> = Vec::new();
+    let mut files: Vec<TreeEntry> = Vec::new();
+    for entry in reader.flatten() {
+        if *counter >= MAX_TREE_ENTRIES {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let child_abs = entry.path();
+        let child_rel = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if file_type.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            *counter += 1;
+            let children = walk_tree(&child_abs, &child_rel, counter);
+            dirs.push(TreeEntry {
+                name,
+                path: child_rel,
+                kind: "dir",
+                size: None,
+                children: Some(children),
+            });
+        } else if file_type.is_file() {
+            *counter += 1;
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            files.push(TreeEntry {
+                name,
+                path: child_rel,
+                kind: "file",
+                size: Some(size),
+                children: None,
+            });
+        }
+    }
+    dirs.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)));
+    files.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)));
+    dirs.extend(files);
+    dirs
+}
+
+// ---------- watching ----------
+
+#[derive(Clone, Debug)]
+enum WatchMsg {
+    Change(Vec<String>),
+    Reset,
+}
+
+struct WatchHandle {
+    _watcher: Option<RecommendedWatcher>,
+    stop: Arc<AtomicBool>,
+}
+
+pub struct ServerState {
+    root: RwLock<PathBuf>,
+    /// Folders the session may read and write: the active root plus the parent
+    /// folder of every file opened on its own. Only grows for the lifetime of
+    /// the process; the desktop shell adds entries through `allow_dir`.
+    allowed: RwLock<Vec<PathBuf>>,
+    events: broadcast::Sender<WatchMsg>,
+    watch: Mutex<Option<WatchHandle>>,
+}
+
+impl ServerState {
+    fn new(root: PathBuf) -> Arc<Self> {
+        let (events, _) = broadcast::channel(64);
+        let allowed = vec![root.clone()];
+        let state = Arc::new(ServerState {
+            root: RwLock::new(root),
+            allowed: RwLock::new(allowed),
+            events,
+            watch: Mutex::new(None),
+        });
+        state.start_watching();
+        state
+    }
+
+    fn root(&self) -> PathBuf {
+        self.root.read().unwrap().clone()
+    }
+
+    fn allowed_roots(&self) -> Vec<PathBuf> {
+        self.allowed.read().unwrap().clone()
+    }
+
+    /// Permit access to files under `dir` (the folder of a file opened on its
+    /// own). Kept for the rest of the session so open tabs stay reachable
+    /// after the active root changes.
+    pub fn allow_dir(&self, dir: &Path) {
+        let real = canonical_clean(dir);
+        if !real.is_dir() {
+            return;
+        }
+        let mut allowed = self.allowed.write().unwrap();
+        if !allowed.contains(&real) {
+            allowed.push(real);
+        }
+    }
+
+    pub fn set_root(&self, next: &Path) -> Result<(), String> {
+        if !next.is_dir() {
+            return Err(format!("Folder not found: {}", next.display()));
+        }
+        let real = canonical_clean(next);
+        let changed = real != self.root();
+        if changed {
+            self.stop_watching();
+            *self.root.write().unwrap() = real.clone();
+            self.allow_dir(&real);
+            self.start_watching();
+            // Old SSE streams belong to the previous folder; closing them makes EventSource reconnect.
+            let _ = self.events.send(WatchMsg::Reset);
+        }
+        Ok(())
+    }
+
+    fn stop_watching(&self) {
+        if let Some(handle) = self.watch.lock().unwrap().take() {
+            handle.stop.store(true, AtomicOrdering::SeqCst);
+            drop(handle._watcher);
+        }
+    }
+
+    fn start_watching(&self) {
+        let root = self.root();
+        let events = self.events.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<Vec<String>>();
+
+        let root_for_cb = root.clone();
+        let tx_for_cb = tx.clone();
+        let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+            let Ok(event) = result else {
+                return;
+            };
+            if event.kind.is_access() {
+                return;
+            }
+            let mut changed: Vec<String> = Vec::new();
+            for path in &event.paths {
+                match relative_posix(&root_for_cb, path) {
+                    Some(rel) => {
+                        if rel.is_empty() {
+                            changed.push(String::new());
+                            continue;
+                        }
+                        let first = rel.split('/').next().unwrap_or("");
+                        if first.starts_with('.') || SKIP_DIRS.contains(&first) {
+                            continue;
+                        }
+                        changed.push(rel);
+                    }
+                    None => changed.push(String::new()),
+                }
+            }
+            if changed.is_empty() && event.paths.is_empty() {
+                changed.push(String::new());
+            }
+            if !changed.is_empty() {
+                let _ = tx_for_cb.send(changed);
+            }
+        });
+
+        let notify_watcher = watcher.ok().and_then(|mut w| {
+            if w.watch(&root, RecursiveMode::Recursive).is_ok() {
+                Some(w)
+            } else {
+                None
+            }
+        });
+
+        if notify_watcher.is_none() {
+            // Fall back to a lightweight mtime poll when native watching is unavailable.
+            let poll_root = root.clone();
+            let poll_tx = tx;
+            let poll_stop = stop.clone();
+            std::thread::spawn(move || poll_loop(poll_root, poll_tx, poll_stop));
+        } else {
+            drop(tx);
+        }
+
+        let debounce_events = events;
+        let debounce_stop = stop.clone();
+        std::thread::spawn(move || debounce_loop(rx, debounce_events, debounce_stop));
+
+        *self.watch.lock().unwrap() = Some(WatchHandle {
+            _watcher: notify_watcher,
+            stop,
+        });
+    }
+}
+
+fn debounce_loop(
+    rx: mpsc::Receiver<Vec<String>>,
+    events: broadcast::Sender<WatchMsg>,
+    stop: Arc<AtomicBool>,
+) {
+    while !stop.load(AtomicOrdering::SeqCst) {
+        let first = match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(paths) => paths,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut pending: BTreeSet<String> = first.into_iter().collect();
+        let deadline = Instant::now() + Duration::from_millis(180);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(paths) => pending.extend(paths),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if stop.load(AtomicOrdering::SeqCst) {
+            return;
+        }
+        let _ = events.send(WatchMsg::Change(pending.into_iter().collect()));
+    }
+}
+
+fn poll_loop(root: PathBuf, tx: mpsc::Sender<Vec<String>>, stop: Arc<AtomicBool>) {
+    let mut cache: HashMap<PathBuf, SystemTime> = HashMap::new();
+    loop {
+        if stop.load(AtomicOrdering::SeqCst) {
+            return;
+        }
+        let mut changed: Vec<String> = Vec::new();
+        let mut stack = vec![root.clone()];
+        let mut files = 0usize;
+        while let Some(dir) = stack.pop() {
+            if files >= 5000 {
+                break;
+            }
+            let Ok(reader) = stdfs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in reader.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_dir() {
+                    if !SKIP_DIRS.contains(&name.as_str()) {
+                        stack.push(entry.path());
+                    }
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                files += 1;
+                let abs = entry.path();
+                let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+                    continue;
+                };
+                let key = abs.clone();
+                match cache.insert(key, modified) {
+                    Some(prev) if prev != modified => {
+                        if let Some(rel) = relative_posix(&root, &abs) {
+                            changed.push(rel);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cache.retain(|path, _| {
+            if path.exists() {
+                true
+            } else {
+                if let Some(rel) = relative_posix(&root, path) {
+                    changed.push(rel);
+                }
+                false
+            }
+        });
+        if !changed.is_empty() {
+            let _ = tx.send(changed);
+        }
+        let mut slept = 0u64;
+        while slept < 1500 && !stop.load(AtomicOrdering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+            slept += 100;
+        }
+    }
+}
+
+// ---------- handlers: metadata ----------
+
+fn info_payload(state: &ServerState) -> Value {
+    let root = state.root();
+    json!({
+        "root": root.to_string_lossy(),
+        "name": root_name_of(&root),
+    })
+}
+
+async fn api_info(State(state): State<Arc<ServerState>>) -> Response {
+    json_response(StatusCode::OK, info_payload(&state))
+}
+
+async fn api_tree(State(state): State<Arc<ServerState>>) -> Response {
+    let root = state.root();
+    let name = root_name_of(&root);
+    let walk_root = root.clone();
+    let entries = match tokio::task::spawn_blocking(move || {
+        let mut counter = 0usize;
+        walk_tree(&walk_root, "", &mut counter)
+    })
+    .await
+    {
+        Ok(entries) => entries,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read folder"),
+    };
+    json_response(
+        StatusCode::OK,
+        json!({
+            "root": root.to_string_lossy(),
+            "name": name,
+            "entries": entries,
+        }),
+    )
+}
+
+// ---------- handlers: file read/write ----------
+
+fn canonical_inside(allowed: &[PathBuf], root: &Path, input: &str) -> Result<PathBuf, &'static str> {
+    let candidate = resolve_candidate(root, input).ok_or("Forbidden")?;
+    let real = clean_path(stdfs::canonicalize(&candidate).map_err(|_| "Not found")?);
+    if !allowed.iter().any(|dir| path_inside(dir, &real)) {
+        return Err("Forbidden");
+    }
+    Ok(real)
+}
+
+async fn api_read_file(
+    State(state): State<Arc<ServerState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let root = state.root();
+    let allowed = state.allowed_roots();
+    let rel_param = params.get("path").cloned().unwrap_or_default();
+    let real = match canonical_inside(&allowed, &root, &rel_param) {
+        Ok(real) => real,
+        Err(message) => {
+            let status = if message == "Forbidden" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            return json_error(status, message);
+        }
+    };
+    let meta = match stdfs::metadata(&real) {
+        Ok(meta) => meta,
+        Err(_) => return json_error(StatusCode::NOT_FOUND, "Not found"),
+    };
+    if !meta.is_file() {
+        return json_error(StatusCode::BAD_REQUEST, "Not a file");
+    }
+
+    let name = base_name(&real);
+    let ext = ext_of_name(&name);
+    let size = meta.len();
+    let mtime = mtime_ms(&meta);
+    let rel = relative_posix(&root, &real).unwrap_or_default();
+    let abs = to_posix(&real);
+    let dir = real
+        .parent()
+        .map(to_posix)
+        .unwrap_or_else(|| abs.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default());
+    let base = json!({
+        "path": rel,
+        "abs": abs,
+        "dir": dir,
+        "name": name,
+        "size": size,
+        "mtime": mtime,
+        "language": language_of(&name),
+    });
+
+    let with_kind = |kind: &str| -> Response {
+        let mut payload = base.clone();
+        if let Value::Object(ref mut map) = payload {
+            map.insert("kind".to_string(), Value::String(kind.to_string()));
+        }
+        json_response(StatusCode::OK, payload)
+    };
+
+    if is_image_ext(&ext) {
+        return with_kind("image");
+    }
+    if is_audio_ext(&ext) {
+        return with_kind("audio");
+    }
+    if is_video_ext(&ext) {
+        return with_kind("video");
+    }
+    if ext == "pdf" {
+        return with_kind("pdf");
+    }
+    if size > MAX_TEXT_BYTES as u64 {
+        return with_kind("toolarge");
+    }
+    let buf = match tokio::fs::read(&real).await {
+        Ok(buf) => buf,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file"),
+    };
+    if is_probably_binary(&buf) {
+        return with_kind("binary");
+    }
+    let mut payload = base;
+    if let Value::Object(ref mut map) = payload {
+        map.insert(
+            "kind".to_string(),
+            Value::String(if is_markdown_ext(&ext) { "markdown" } else { "text" }.to_string()),
+        );
+        map.insert(
+            "content".to_string(),
+            Value::String(String::from_utf8_lossy(&buf).into_owned()),
+        );
+    }
+    json_response(StatusCode::OK, payload)
+}
+
+async fn api_write_file(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !content_type.starts_with("application/json") {
+        return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json");
+    }
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON"),
+    };
+    let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
+    let content = match payload.get("content").and_then(Value::as_str) {
+        Some(text) => text,
+        None => return json_error(StatusCode::BAD_REQUEST, "path and content are required"),
+    };
+    if rel.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "path and content are required");
+    }
+    let root = state.root();
+    let allowed = state.allowed_roots();
+    let real = match canonical_inside(&allowed, &root, rel) {
+        Ok(real) => real,
+        Err(message) => {
+            let status = if message == "Forbidden" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            return json_error(status, message);
+        }
+    };
+    let meta = match stdfs::metadata(&real) {
+        Ok(meta) => meta,
+        Err(_) => return json_error(StatusCode::NOT_FOUND, "Not found"),
+    };
+    if !meta.is_file() {
+        return json_error(StatusCode::BAD_REQUEST, "Not a file");
+    }
+    let ext = ext_of_path(&real);
+    if !is_markdown_ext(&ext) && ext != "txt" {
+        return json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Only markdown and text files can be edited here",
+        );
+    }
+    if content.len() > MAX_TEXT_BYTES {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save");
+    }
+    if let Err(err) = tokio::fs::write(&real, content.as_bytes()).await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    }
+    let next = stdfs::metadata(&real).ok();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "size": next.as_ref().map(|m| m.len()),
+            "mtime": next.as_ref().map(mtime_ms),
+        }),
+    )
+}
+
+// ---------- handlers: raw files ----------
+
+#[derive(PartialEq)]
+enum RangeOutcome {
+    Full,
+    Partial(u64, u64),
+    Unsatisfiable,
+}
+
+fn parse_range(value: &str, size: u64) -> RangeOutcome {
+    let Some(spec) = value.strip_prefix("bytes=") else {
+        return RangeOutcome::Full;
+    };
+    if spec.contains(',') {
+        return RangeOutcome::Full;
+    }
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return RangeOutcome::Full;
+    };
+    if !start_raw.bytes().all(|b| b.is_ascii_digit()) || !end_raw.bytes().all(|b| b.is_ascii_digit()) {
+        return RangeOutcome::Full;
+    }
+    if start_raw.is_empty() && end_raw.is_empty() {
+        return RangeOutcome::Full;
+    }
+    if size == 0 {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let (start, end) = if start_raw.is_empty() {
+        let suffix = end_raw.parse::<u64>().unwrap_or(0);
+        let start = size.saturating_sub(suffix);
+        (start, size - 1)
+    } else {
+        let start = start_raw.parse::<u64>().unwrap_or(0);
+        let end = if end_raw.is_empty() {
+            size - 1
+        } else {
+            end_raw.parse::<u64>().unwrap_or(u64::MAX).min(size - 1)
+        };
+        (start, end)
+    };
+    if start > end || start >= size {
+        RangeOutcome::Unsatisfiable
+    } else {
+        RangeOutcome::Partial(start, end)
+    }
+}
+
+async fn api_raw_file(
+    State(state): State<Arc<ServerState>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let root = state.root();
+    let raw = uri
+        .path()
+        .strip_prefix("/api/files/")
+        .unwrap_or(uri.path());
+    let mut segments: Vec<String> = Vec::new();
+    for segment in raw.split('/').filter(|part| !part.is_empty()) {
+        match decode_component(segment) {
+            Some(decoded) => segments.push(decoded),
+            None => return text_response(StatusCode::BAD_REQUEST, "Bad path"),
+        }
+    }
+    let joined = segments.join("/");
+    let allowed = state.allowed_roots();
+    let candidate = match resolve_candidate(&root, &joined) {
+        Some(path) => path,
+        None => return text_response(StatusCode::FORBIDDEN, "Forbidden"),
+    };
+    let real = match stdfs::canonicalize(&candidate) {
+        Ok(path) => clean_path(path),
+        Err(_) => return text_response(StatusCode::NOT_FOUND, "Not found"),
+    };
+    if !allowed.iter().any(|dir| path_inside(dir, &real)) {
+        return text_response(StatusCode::FORBIDDEN, "Forbidden");
+    }
+    let meta = match stdfs::metadata(&real) {
+        Ok(meta) => meta,
+        Err(_) => return text_response(StatusCode::NOT_FOUND, "Not found"),
+    };
+    if !meta.is_file() {
+        return text_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    let size = meta.len();
+    let content_type = content_type_for(&real);
+
+    let range_header = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let outcome = range_header
+        .map(|value| parse_range(value, size))
+        .unwrap_or(RangeOutcome::Full);
+
+    match outcome {
+        RangeOutcome::Unsatisfiable => {
+            let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            response
+        }
+        RangeOutcome::Partial(start, end) => {
+            let Ok(mut file) = tokio::fs::File::open(&real).await else {
+                return text_response(StatusCode::NOT_FOUND, "Not found");
+            };
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return text_response(StatusCode::INTERNAL_SERVER_ERROR, "Read failed");
+            }
+            let length = end - start + 1;
+            let reader = file.take(length);
+            let body = Body::from_stream(ReaderStream::new(reader));
+            let mut response = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{size}"),
+                )
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, length.to_string())
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(body)
+                .unwrap();
+            response
+                .headers_mut()
+                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            response
+        }
+        RangeOutcome::Full => {
+            let Ok(file) = tokio::fs::File::open(&real).await else {
+                return text_response(StatusCode::NOT_FOUND, "Not found");
+            };
+            let body = Body::from_stream(ReaderStream::new(file));
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::CONTENT_LENGTH, size.to_string())
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(body)
+                .unwrap()
+        }
+    }
+}
+
+// ---------- handlers: static UI ----------
+
+/// Look up an embedded build artifact. Returns `None` for missing files and for
+/// paths that try to escape the bundle (`..`, drive letters, backslashes).
+fn embedded_asset(rel: &str) -> Option<&'static include_dir::File<'static>> {
+    let mut parts = Vec::new();
+    for segment in rel.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.contains(':') || segment.contains('\\') {
+            return None;
+        }
+        parts.push(segment);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    DIST.get_file(parts.join("/"))
+}
+
+async fn static_handler(OriginalUri(uri): OriginalUri, method: Method) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return text_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let Some(decoded) = decode_component(uri.path()) else {
+        return text_response(StatusCode::BAD_REQUEST, "Bad request");
+    };
+    let mut rel = decoded.trim_start_matches('/').to_string();
+    if rel.is_empty() {
+        rel = "index.html".to_string();
+    }
+    if rel.split('/').any(|s| s == ".." || s.contains(':') || s.contains('\\')) {
+        return text_response(StatusCode::FORBIDDEN, "Forbidden");
+    }
+    let mut serve_rel = rel.clone();
+    let mut file = embedded_asset(&serve_rel);
+    if file.is_none() && Path::new(&serve_rel).extension().is_none() {
+        // SPA fallback for routes without a file extension.
+        serve_rel = "index.html".to_string();
+        file = embedded_asset(&serve_rel);
+    }
+    let Some(file) = file else {
+        return text_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    let cache_control = if serve_rel.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let bytes = file.contents();
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type_for(Path::new(&serve_rel)))
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::CACHE_CONTROL, cache_control)
+        .body(body)
+        .unwrap()
+}
+
+// ---------- handlers: SSE ----------
+
+async fn api_watch(
+    State(state): State<Arc<ServerState>>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let receiver = state.events.subscribe();
+    let initial = stream::once(async { Ok(Event::default().comment("connected")) });
+    let updates = stream::unfold(receiver, |mut receiver| async move {
+        loop {
+            match receiver.recv().await {
+                Ok(WatchMsg::Change(paths)) => {
+                    let data = serde_json::to_string(&json!({ "paths": paths }))
+                        .unwrap_or_else(|_| "{\"paths\":[]}".to_string());
+                    return Some((
+                        Ok(Event::default().event("change").data(data)),
+                        receiver,
+                    ));
+                }
+                Ok(WatchMsg::Reset) => return None,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(initial.chain(updates)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(25))
+            .text("ping"),
+    )
+}
+
+// ---------- router & startup ----------
+
+async fn api_not_found() -> Response {
+    json_error(StatusCode::NOT_FOUND, "Unknown API")
+}
+
+pub fn router(state: Arc<ServerState>) -> Router {
+    Router::new()
+        .route("/api/info", get(api_info))
+        .route("/api/tree", get(api_tree))
+        .route("/api/file", get(api_read_file).post(api_write_file))
+        .route("/api/watch", get(api_watch))
+        .route("/api/files/{*rest}", get(api_raw_file))
+        .route("/api/{*rest}", any(api_not_found))
+        .fallback(any(static_handler))
+        .layer(DefaultBodyLimit::max(MAX_TEXT_BYTES + 65536))
+        .with_state(state)
+}
+
+fn try_bind(port: u16) -> Option<std::net::TcpListener> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpListener::bind(addr).ok()
+}
+
+/// Start the embedded server for `root`. Tries the stored port, the default
+/// range, then an OS-assigned port. Returns the actual port and the shared state.
+pub fn start(
+    root: PathBuf,
+    preferred_port: Option<u16>,
+) -> Result<(u16, Arc<ServerState>), String> {
+    if DIST.get_file("index.html").is_none() {
+        return Err("界面资源未打包进程序，请运行 npm run pack:desktop 重新构建".to_string());
+    }
+    let root = canonical_clean(&root);
+    if !root.is_dir() {
+        return Err(format!("文件夹不存在：{}", root.display()));
+    }
+    let mut candidates: Vec<u16> = Vec::new();
+    if let Some(stored) = preferred_port {
+        if stored > 1024 {
+            candidates.push(stored);
+        }
+    }
+    for port in DEFAULT_PORT..DEFAULT_PORT.saturating_add(PORT_SCAN_RANGE) {
+        if !candidates.contains(&port) {
+            candidates.push(port);
+        }
+    }
+
+    let mut bound: Option<(u16, std::net::TcpListener)> = None;
+    for port in candidates {
+        if let Some(listener) = try_bind(port) {
+            bound = Some((port, listener));
+            break;
+        }
+    }
+    let (port, listener) = match bound {
+        Some(pair) => pair,
+        None => {
+            let listener = try_bind(0).ok_or_else(|| "无法绑定本地端口".to_string())?;
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            (port, listener)
+        }
+    };
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("无法监听本地端口：{e}"))?;
+
+    let state = ServerState::new(root);
+    let app_state = state.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| format!("无法启动本地服务运行时：{e}"))?;
+
+    std::thread::Builder::new()
+        .name("pi-md-http".to_string())
+        .spawn(move || {
+            runtime.block_on(async move {
+                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+                    return;
+                };
+                let app = router(app_state);
+                let _ = axum::serve(listener, app).await;
+            });
+        })
+        .map_err(|e| format!("无法启动本地服务线程：{e}"))?;
+
+    Ok((port, state))
+}

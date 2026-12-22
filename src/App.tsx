@@ -1,0 +1,836 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useI18n } from "@/hooks/useI18n";
+import { label } from "@/lib/ui-labels";
+import { FilePanel } from "@/components/FilePanel";
+import { OpenFiles, type OpenFileItem } from "@/components/OpenFiles";
+import { SettingsDialog } from "@/components/SettingsDialog";
+import { Viewer } from "@/components/Viewer";
+import { getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import type { FilePayload, RootInfo, TreeNode, ViewMode } from "@/types";
+
+function readStored(key: string): string | null {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+
+function writeStored(key: string, value: string): void {
+  try { window.localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+
+function loadExpanded(): Set<string> {
+  const raw = readStored("pi-md:expanded");
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((item): item is string => typeof item === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveExpanded(set: ReadonlySet<string>): void {
+  writeStored("pi-md:expanded", JSON.stringify([...set]));
+}
+
+function collectFiles(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
+  for (const node of nodes) {
+    if (node.type === "file") out.push(node);
+    else if (node.children) collectFiles(node.children, out);
+  }
+  return out;
+}
+
+function collectDirs(nodes: TreeNode[], out: Set<string> = new Set()): Set<string> {
+  for (const node of nodes) {
+    if (node.type !== "dir") continue;
+    out.add(node.path);
+    if (node.children) collectDirs(node.children, out);
+  }
+  return out;
+}
+
+function pickDefaultFile(files: TreeNode[]): string | null {
+  const readme = files.find((item) => /^readme\.(md|markdown|mdx|mdown)$/i.test(item.name))
+    ?? files.find((item) => /\.(md|markdown|mdx|mdown)$/i.test(item.name));
+  return readme?.path ?? files[0]?.path ?? null;
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function trimTrailingSlash(filePath: string): string {
+  const normalized = normalizeFilePathSlashes(filePath);
+  if (normalized === "/" || /^[a-zA-Z]:\/$/.test(normalized)) return normalized;
+  return normalized.replace(/\/+$/, "");
+}
+
+/** Stable tab identity: absolute path in POSIX form, case-folded on Windows. */
+function pathKey(abs: string): string {
+  const normalized = trimTrailingSlash(abs);
+  return /^[a-zA-Z]:/.test(normalized) || normalized.startsWith("//")
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
+/** Path of `abs` inside `rootDir`, or null when it lives elsewhere. */
+function relativeToRoot(abs: string, rootDir: string): string | null {
+  if (!rootDir) return null;
+  const file = trimTrailingSlash(abs);
+  const root = trimTrailingSlash(rootDir);
+  const caseInsensitive = /^[a-zA-Z]:/.test(file) || /^[a-zA-Z]:/.test(root) || file.startsWith("//") || root.startsWith("//");
+  const cmpFile = caseInsensitive ? file.toLowerCase() : file;
+  const cmpRoot = caseInsensitive ? root.toLowerCase() : root;
+  if (cmpFile === cmpRoot) return "";
+  const prefix = root === "/" ? "/" : `${cmpRoot}/`;
+  if (!cmpFile.startsWith(prefix)) return null;
+  return root === "/" ? file.slice(1) : file.slice(root.length + 1);
+}
+
+function rootOfInfo(info: RootInfo | null): string {
+  return info ? trimTrailingSlash(info.root.replace(/\\/g, "/")) : "";
+}
+
+interface OpenTab {
+  key: string;
+  abs: string;
+  file: FilePayload | null;
+  draft: string | null;
+  loading: boolean;
+  error: string | null;
+}
+
+type HostEvent =
+  | { type: "openFiles"; paths?: unknown }
+  | { type: "openFolder"; root?: string; name?: string };
+
+function tabIsDirty(tab: OpenTab): boolean {
+  const file = tab.file;
+  if (!file || (file.kind !== "markdown" && file.kind !== "text") || tab.draft === null) return false;
+  return tab.draft !== (file.content ?? "");
+}
+
+export function App() {
+  const { t, locale } = useI18n();
+  const localeRef = useRef(locale);
+  useEffect(() => { localeRef.current = locale; }, [locale]);
+
+  const [info, setInfo] = useState<RootInfo | null>(null);
+  const infoRef = useRef<RootInfo | null>(null);
+  const [rootDir, setRootDir] = useState("");
+  const rootDirRef = useRef("");
+  const [tree, setTree] = useState<TreeNode[]>([]);
+  const dirsRef = useRef<Set<string>>(new Set());
+  useEffect(() => { dirsRef.current = collectDirs(tree); }, [tree]);
+  const [treeLoading, setTreeLoading] = useState(true);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(loadExpanded);
+  const [filter, setFilter] = useState("");
+
+  // A single file opened from outside the folder tree starts without a folder;
+  // the desktop shell appends ?single=1 to the launch URL in that case.
+  const [folderOpen, setFolderOpenState] = useState<boolean>(
+    () => !new URLSearchParams(window.location.search).has("single"),
+  );
+  const folderOpenRef = useRef(folderOpen);
+
+  const [tabs, setTabsState] = useState<OpenTab[]>([]);
+  const tabsRef = useRef<OpenTab[]>([]);
+  const [activeKey, setActiveKeyState] = useState<string | null>(null);
+  const activeKeyRef = useRef<string | null>(null);
+  const fetchSeqRef = useRef<Map<string, number>>(new Map());
+
+  const [mode, setMode] = useState<ViewMode>(() => {
+    const stored = readStored("pi-md:mode");
+    return stored === "source" || stored === "split" ? stored : "preview";
+  });
+  const [sidebarOpen, setSidebarOpen] = useState(() => readStored("pi-md:sidebar") !== "0");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [openMenuOpen, setOpenMenuOpen] = useState(false);
+  const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
+  const viewerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { writeStored("pi-md:mode", mode); }, [mode]);
+  useEffect(() => { writeStored("pi-md:sidebar", sidebarOpen ? "1" : "0"); }, [sidebarOpen]);
+
+  const applyInfo = useCallback((next: RootInfo | null) => {
+    infoRef.current = next;
+    setInfo(next);
+    const dir = rootOfInfo(next);
+    rootDirRef.current = dir;
+    setRootDir(dir);
+  }, []);
+
+  const setActiveKey = useCallback((key: string | null) => {
+    activeKeyRef.current = key;
+    setActiveKeyState(key);
+  }, []);
+
+  const commitTabs = useCallback((updater: (prev: OpenTab[]) => OpenTab[]) => {
+    const next = updater(tabsRef.current);
+    tabsRef.current = next;
+    setTabsState(next);
+  }, []);
+
+  const updateTab = useCallback((key: string, updater: (tab: OpenTab) => OpenTab) => {
+    commitTabs((prev) => prev.map((tab) => (tab.key === key ? updater(tab) : tab)));
+  }, [commitTabs]);
+
+  const expandAncestors = useCallback((relPath: string) => {
+    const parts = relPath.split("/");
+    parts.pop();
+    if (parts.length === 0) return;
+    setExpanded((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      let path = "";
+      for (const part of parts) {
+        path = path ? `${path}/${part}` : part;
+        if (!next.has(path)) { next.add(path); changed = true; }
+      }
+      if (!changed) return prev;
+      saveExpanded(next);
+      return next;
+    });
+  }, []);
+
+  const toggleFolder = useCallback((path: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      saveExpanded(next);
+      return next;
+    });
+  }, []);
+
+  const loadTree = useCallback(async (): Promise<TreeNode[]> => {
+    try {
+      const response = await fetch("/api/tree", { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const entries: TreeNode[] = Array.isArray(data.entries) ? data.entries : [];
+      setTree(entries);
+      setTreeError(null);
+      return entries;
+    } catch (cause) {
+      setTreeError(`${label(localeRef.current, "md.treeFailed")}: ${String((cause as Error)?.message || cause)}`);
+      return [];
+    } finally {
+      setTreeLoading(false);
+    }
+  }, []);
+
+  const loadTab = useCallback(async (key: string, abs: string, opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    const seq = (fetchSeqRef.current.get(key) ?? 0) + 1;
+    fetchSeqRef.current.set(key, seq);
+    if (!silent) updateTab(key, (tab) => ({ ...tab, loading: true, error: null }));
+    try {
+      const response = await fetch(`/api/file?path=${encodeURIComponent(abs)}`, { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (fetchSeqRef.current.get(key) !== seq) return;
+      if (!tabsRef.current.some((tab) => tab.key === key)) return;
+      if (!response.ok) {
+        const message = response.status === 404
+          ? label(localeRef.current, "md.fileGone")
+          : `${label(localeRef.current, "md.loadFailed")}: ${data.error || `HTTP ${response.status}`}`;
+        updateTab(key, (tab) => {
+          // Keep an edited draft so an external delete never discards text.
+          const keepDraft = tab.draft !== null;
+          return {
+            ...tab,
+            loading: false,
+            error: message,
+            file: keepDraft ? tab.file : null,
+            draft: keepDraft ? tab.draft : null,
+          };
+        });
+        return;
+      }
+      const payload = data as FilePayload;
+      updateTab(key, (tab) => ({ ...tab, file: payload, loading: false, error: null }));
+    } catch (cause) {
+      if (fetchSeqRef.current.get(key) !== seq) return;
+      if (!tabsRef.current.some((tab) => tab.key === key)) return;
+      const message = `${label(localeRef.current, "md.loadFailed")}: ${String((cause as Error)?.message || cause)}`;
+      updateTab(key, (tab) => ({ ...tab, loading: false, error: message }));
+    }
+  }, [updateTab]);
+
+  const activateTab = useCallback((key: string) => {
+    setActiveKey(key);
+    const tab = tabsRef.current.find((item) => item.key === key);
+    if (!tab) return;
+    if (folderOpenRef.current) {
+      const rel = relativeToRoot(tab.abs, rootDirRef.current);
+      if (rel) {
+        expandAncestors(rel);
+        writeStored("pi-md:last-file", rel);
+      }
+    }
+  }, [expandAncestors, setActiveKey]);
+
+  const openAbs = useCallback((rawAbs: string) => {
+    const abs = trimTrailingSlash(rawAbs);
+    if (!abs) return;
+    const key = pathKey(abs);
+    if (tabsRef.current.some((tab) => tab.key === key)) {
+      activateTab(key);
+      return;
+    }
+    const placeholder: OpenTab = { key, abs, file: null, draft: null, loading: true, error: null };
+    commitTabs((prev) => (prev.some((tab) => tab.key === key) ? prev : [...prev, placeholder]));
+    setActiveKey(key);
+    if (folderOpenRef.current) {
+      const rel = relativeToRoot(abs, rootDirRef.current);
+      if (rel) {
+        expandAncestors(rel);
+        writeStored("pi-md:last-file", rel);
+      }
+    }
+    void loadTab(key, abs);
+  }, [activateTab, commitTabs, expandAncestors, loadTab, setActiveKey]);
+
+  const openRelative = useCallback((rel: string) => {
+    const root = rootDirRef.current;
+    if (!rel || !root) return;
+    openAbs(joinFilePath(root, rel));
+  }, [openAbs]);
+
+  const closeTab = useCallback((key: string) => {
+    const prev = tabsRef.current;
+    const index = prev.findIndex((tab) => tab.key === key);
+    if (index < 0) return;
+    const next = prev.filter((tab) => tab.key !== key);
+    fetchSeqRef.current.delete(key);
+    commitTabs(() => next);
+    if (activeKeyRef.current === key) {
+      const neighbor = next[index] ?? next[index - 1] ?? null;
+      setActiveKey(neighbor?.key ?? null);
+      if (neighbor && folderOpenRef.current) {
+        const rel = relativeToRoot(neighbor.abs, rootDirRef.current);
+        if (rel) {
+          expandAncestors(rel);
+          writeStored("pi-md:last-file", rel);
+        }
+      }
+    }
+  }, [commitTabs, expandAncestors, setActiveKey]);
+
+  const saveTab = useCallback(async (key: string) => {
+    const tab = tabsRef.current.find((item) => item.key === key);
+    const current = tab?.file;
+    const text = tab?.draft ?? null;
+    if (!tab || !current || text === null) return;
+    if (current.kind !== "markdown" && current.kind !== "text") return;
+    if (text === (current.content ?? "")) {
+      updateTab(key, (item) => ({ ...item, draft: null }));
+      return;
+    }
+    setSavingKey(key);
+    setSaveNotice(null);
+    try {
+      const response = await fetch("/api/file", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: current.abs, content: text }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      updateTab(key, (item) => {
+        if (!item.file || item.file.abs !== current.abs) return item;
+        return {
+          ...item,
+          file: {
+            ...item.file,
+            content: text,
+            size: typeof data.size === "number" ? data.size : item.file.size,
+            mtime: typeof data.mtime === "number" ? data.mtime : item.file.mtime,
+          },
+          draft: item.draft === text ? null : item.draft,
+          error: null,
+        };
+      });
+      const saved = label(localeRef.current, "md.saved");
+      setSaveNotice(saved);
+      window.setTimeout(() => setSaveNotice((value) => (value === saved ? null : value)), 1800);
+    } catch (cause) {
+      setSaveNotice(`${label(localeRef.current, "md.saveFailed")}: ${String((cause as Error)?.message || cause)}`);
+    } finally {
+      setSavingKey((value) => (value === key ? null : value));
+    }
+  }, [updateTab]);
+
+  // Ctrl/Cmd+S saves the active draft (source and split modes).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "s") return;
+      const tab = tabsRef.current.find((item) => item.key === activeKeyRef.current);
+      const current = tab?.file;
+      if (!tab || !current || (current.kind !== "markdown" && current.kind !== "text")) return;
+      event.preventDefault();
+      void saveTab(tab.key);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saveTab]);
+
+  const anyDirty = tabs.some(tabIsDirty);
+
+  // Guard against closing the window with unsaved edits in any tab.
+  useEffect(() => {
+    if (!anyDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [anyDirty]);
+
+  /** A local link inside a document: absolute path -> a tab in this app. */
+  const openAbsolute = useCallback((absTarget: string) => {
+    const norm = trimTrailingSlash(absTarget);
+    if (!norm) return;
+    if (folderOpenRef.current) {
+      const rel = relativeToRoot(norm, rootDirRef.current);
+      if (rel !== null) {
+        if (!rel || dirsRef.current.has(rel)) return;
+        expandAncestors(rel);
+        openAbs(norm);
+        return;
+      }
+    }
+    openAbs(norm);
+  }, [expandAncestors, openAbs]);
+
+  /** Close the folder section: untouched tabs inside it are closed; edited ones stay as standalone files. */
+  const closeFolder = useCallback(() => {
+    const root = rootDirRef.current;
+    const prev = tabsRef.current;
+    const removedKeys = new Set<string>();
+    if (root) {
+      for (const tab of prev) {
+        if (relativeToRoot(tab.abs, root) && !tabIsDirty(tab)) removedKeys.add(tab.key);
+      }
+    }
+    if (removedKeys.size > 0) {
+      const next = prev.filter((tab) => !removedKeys.has(tab.key));
+      for (const key of removedKeys) fetchSeqRef.current.delete(key);
+      commitTabs(() => next);
+      const active = activeKeyRef.current;
+      if (active && removedKeys.has(active)) {
+        const start = prev.findIndex((tab) => tab.key === active);
+        const pick = prev.slice(start + 1).find((tab) => !removedKeys.has(tab.key))
+          ?? prev.slice(0, start).reverse().find((tab) => !removedKeys.has(tab.key))
+          ?? null;
+        setActiveKey(pick?.key ?? null);
+      }
+    }
+    folderOpenRef.current = false;
+    setFolderOpenState(false);
+    setTree([]);
+    setTreeLoading(false);
+    setTreeError(null);
+    setFilter("");
+  }, [commitTabs, setActiveKey]);
+
+  /** Show the folder section and merge any open tabs that live inside the new root. */
+  const refreshFolder = useCallback(async () => {
+    folderOpenRef.current = true;
+    setFolderOpenState(true);
+    setTreeLoading(true);
+    try {
+      const response = await fetch("/api/info", { cache: "no-store" });
+      if (response.ok) applyInfo(await response.json() as RootInfo);
+    } catch { /* keep the previous root info */ }
+    const entries = await loadTree();
+    const root = rootDirRef.current;
+    const active = tabsRef.current.find((tab) => tab.key === activeKeyRef.current) ?? null;
+    if (active) {
+      const rel = root ? relativeToRoot(active.abs, root) : null;
+      if (rel) {
+        expandAncestors(rel);
+        writeStored("pi-md:last-file", rel);
+      }
+      return;
+    }
+    const pick = pickDefaultFile(collectFiles(entries));
+    if (pick) {
+      expandAncestors(pick);
+      openRelative(pick);
+    }
+  }, [applyInfo, expandAncestors, loadTree, openRelative]);
+
+  // Events pushed by the desktop shell (picked files, opened folders, drag-drop).
+  const hostHandlerRef = useRef<(event: HostEvent) => void>(() => {});
+  hostHandlerRef.current = (event) => {
+    if (!event || typeof event !== "object") return;
+    if (event.type === "openFiles") {
+      const paths = Array.isArray(event.paths) ? event.paths : [];
+      for (const path of paths) {
+        if (typeof path === "string" && path) openAbs(normalizeFilePathSlashes(path));
+      }
+    } else if (event.type === "openFolder") {
+      void refreshFolder();
+    }
+  };
+  useEffect(() => {
+    const hostWindow = window as unknown as { __PI_MD_HOST_EVENT__?: (event: HostEvent) => void };
+    const handler = (event: HostEvent) => hostHandlerRef.current(event);
+    hostWindow.__PI_MD_HOST_EVENT__ = handler;
+    return () => {
+      if (hostWindow.__PI_MD_HOST_EVENT__ === handler) delete hostWindow.__PI_MD_HOST_EVENT__;
+    };
+  }, []);
+
+  // First paint: root info, tree (folder mode only), and the file to open.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/info", { cache: "no-store" });
+        if (response.ok && !cancelled) applyInfo(await response.json() as RootInfo);
+      } catch { /* header falls back to the app name */ }
+      if (cancelled) return;
+
+      const params = new URLSearchParams(window.location.search);
+      if (!folderOpenRef.current) {
+        const requested = params.get("file");
+        try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
+        setTreeLoading(false);
+        const root = rootDirRef.current;
+        if (root && requested) openAbs(joinFilePath(root, requested));
+        return;
+      }
+
+      const entries = await loadTree();
+      if (cancelled) return;
+      const files = collectFiles(entries);
+      const stored = readStored("pi-md:last-file");
+      // A desktop shell or "open file" launch asks for one specific file: /?file=<rel path>.
+      const requested = params.get("file");
+      if (requested) {
+        try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
+      }
+      let pick: string | null = null;
+      if (requested && files.some((item) => item.path === requested)) pick = requested;
+      else if (stored && files.some((item) => item.path === stored)) pick = stored;
+      else pick = pickDefaultFile(files);
+      if (pick) { expandAncestors(pick); openRelative(pick); }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Live refresh: the server watches the root; a change re-reads the tree and every open tab.
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const source = new EventSource("/api/watch");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onChange = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (folderOpenRef.current) void loadTree();
+        for (const tab of tabsRef.current) {
+          if (tab.file) void loadTab(tab.key, tab.abs, { silent: true });
+        }
+      }, 250);
+    };
+    source.addEventListener("change", onChange);
+    return () => {
+      if (timer) clearTimeout(timer);
+      source.close();
+    };
+  }, [loadTree, loadTab]);
+
+  // Switching documents starts at the top; a live refresh of the same document keeps the place.
+  useLayoutEffect(() => {
+    viewerRef.current?.scrollTo({ top: 0, left: 0 });
+  }, [activeKey]);
+
+  const activeTab = tabs.find((tab) => tab.key === activeKey) ?? null;
+  const file = activeTab?.file ?? null;
+
+  const editable = !!file && (file.kind === "markdown" || file.kind === "text") && file.content != null;
+  const currentText = activeTab?.draft ?? file?.content ?? "";
+  const lineCount = file && file.content != null && (file.kind === "markdown" || file.kind === "text")
+    ? currentText.split("\n").length
+    : null;
+
+  const activeRelPath = folderOpen && activeTab ? relativeToRoot(activeTab.abs, rootDir) : null;
+  const activeRootDir = !activeTab
+    ? rootDir
+    : folderOpen && activeRelPath
+      ? rootDir
+      : getFileDirectory(activeTab.abs);
+
+  const dirPart = (() => {
+    if (!activeTab || !folderOpen) return "";
+    const rel = relativeToRoot(activeTab.abs, rootDir);
+    if (rel) return rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    return getFileDirectory(activeTab.abs);
+  })();
+
+  // Tabs inside the open folder are represented by their row in the file tree;
+  // the "open files" section only lists tabs from outside the folder.
+  const treeOpenFiles: Record<string, { dirty: boolean; saving: boolean }> = {};
+  if (folderOpen) {
+    for (const tab of tabs) {
+      const rel = relativeToRoot(tab.abs, rootDir);
+      if (rel) treeOpenFiles[rel] = { dirty: tabIsDirty(tab), saving: savingKey === tab.key };
+    }
+  }
+  const openFileItems: OpenFileItem[] = tabs
+    .filter((tab) => !(folderOpen && relativeToRoot(tab.abs, rootDir)))
+    .map((tab) => ({
+      key: tab.key,
+      name: tab.file?.name ?? getFileName(tab.abs),
+      abs: tab.abs,
+      dirty: tabIsDirty(tab),
+      saving: savingKey === tab.key,
+    }));
+  const closeTreeFile = (rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel)));
+  const saveTreeFile = (rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel)));
+
+  return (
+    <div className="md-app">
+      <aside className={`md-sidebar${sidebarOpen ? "" : " is-hidden"}`}>
+        <div className="md-sidebar-header">
+          <div className="md-sidebar-brand">
+            <span className="md-brand">Pi Web MarkDown</span>
+          </div>
+          <button
+            type="button"
+            className="md-icon-btn"
+            onClick={() => setSidebarOpen(false)}
+            title={label(locale, "md.hidePanel")}
+            aria-label={label(locale, "md.hidePanel")}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="md-icon-btn"
+            onClick={() => { if (folderOpen) void loadTree(); }}
+            title={label(locale, "md.refreshFiles")}
+            aria-label={label(locale, "md.refreshFiles")}
+            disabled={!folderOpen}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="md-icon-btn md-settings-gear"
+            onClick={() => setSettingsOpen(true)}
+            title={label(locale, "md.settings")}
+            aria-label={label(locale, "md.settings")}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+        <div className="md-search">
+          <input
+            type="search"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            onClick={() => { if (isDesktop) setOpenMenuOpen(true); }}
+            onBlur={() => window.setTimeout(() => setOpenMenuOpen(false), 120)}
+            onKeyDown={(event) => { if (event.key === "Escape") setOpenMenuOpen(false); }}
+            placeholder={label(locale, "md.searchPlaceholder")}
+            aria-label={label(locale, "md.searchPlaceholder")}
+            spellCheck={false}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+          />
+          {isDesktop && openMenuOpen && filter === "" && (
+            <div className="md-open-menu" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { setOpenMenuOpen(false); window.location.href = "pi-md://pick-file"; }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <path d="M14 2v6h6" />
+                </svg>
+                <span>{label(locale, "md.openFile")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { setOpenMenuOpen(false); window.location.href = "pi-md://pick-folder"; }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+                <span>{label(locale, "md.openFolder")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="md-tree-scroll">
+          {openFileItems.length > 0 && (
+            <section className="md-side-section md-open-section">
+              <div className="md-side-section-head">
+                <span className="md-side-section-title">{label(locale, "md.openFiles")}</span>
+                <span className="md-side-section-count">{openFileItems.length}</span>
+              </div>
+              <OpenFiles
+                files={openFileItems}
+                activeKey={activeKey}
+                onActivate={activateTab}
+                onClose={closeTab}
+                onSave={(key) => void saveTab(key)}
+                locale={locale}
+              />
+            </section>
+          )}
+          {folderOpen && (
+            <section className="md-side-section md-folder-section">
+              <div className="md-side-section-head">
+                <span className="md-side-section-title">{label(locale, "md.folderSection")}</span>
+              </div>
+              <FilePanel
+                entries={tree}
+                expanded={expanded}
+                onToggle={toggleFolder}
+                activePath={activeRelPath || null}
+                onOpen={openRelative}
+                rootName={info?.name ?? ""}
+                onCloseFolder={closeFolder}
+                openFiles={treeOpenFiles}
+                onClose={closeTreeFile}
+                onSave={saveTreeFile}
+                filter={filter}
+                loading={treeLoading}
+                error={treeError}
+                locale={locale}
+                labels={{
+                  loading: t("files.loading"),
+                  emptyFolder: label(locale, "md.emptyFolder"),
+                  noMatches: label(locale, "md.noMatches"),
+                }}
+              />
+            </section>
+          )}
+        </div>
+      </aside>
+
+      <main className="md-main">
+        <header className="md-topbar">
+          <button
+            type="button"
+            className="md-icon-btn"
+            onClick={() => setSidebarOpen((value) => !value)}
+            title={sidebarOpen ? label(locale, "md.hidePanel") : label(locale, "md.showPanel")}
+            aria-label={sidebarOpen ? label(locale, "md.hidePanel") : label(locale, "md.showPanel")}
+            aria-pressed={sidebarOpen}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+          </button>
+          <div className="md-topbar-path">
+            {file ? (
+              <>
+                <strong title={file.abs}>{file.name}</strong>
+                {activeTab && tabIsDirty(activeTab) && (
+                  <span className="md-dirty-dot" title={label(locale, "md.unsaved")} aria-label={label(locale, "md.unsaved")} />
+                )}
+                {dirPart && <span className="md-topbar-dir" title={dirPart}>{dirPart}</span>}
+              </>
+            ) : (
+              <strong>Pi Web MarkDown</strong>
+            )}
+          </div>
+          {file && (
+            <span className="md-topbar-meta">
+              {file.language}
+              {lineCount != null ? ` · ${lineCount} ${label(locale, "md.lines")}` : ""}
+              {` · ${formatSize(file.size)}`}
+            </span>
+          )}
+          {saveNotice && <span className="md-save-status" role="status">{saveNotice}</span>}
+          {file?.kind === "markdown" && (
+            <div className="file-viewer-mode-switch" aria-label={t("i18n.fileViewMode")}>
+              {(["preview", "source", "split"] as const).map((item) => {
+                const active = mode === item;
+                const text = item === "preview"
+                  ? t("i18n.preview")
+                  : item === "source"
+                    ? t("i18n.source")
+                    : label(locale, "md.splitMode");
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => setMode(item)}
+                    aria-pressed={active}
+                    className="file-viewer-mode-button"
+                    title={item === "split" ? label(locale, "md.splitModeHint") : undefined}
+                    style={{
+                      background: active ? "var(--bg-selected)" : "transparent",
+                      color: active ? "var(--text)" : "var(--text-muted)",
+                    }}
+                  >
+                    {text}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </header>
+
+        <div className="md-viewer chat-content" ref={viewerRef}>
+          {activeTab ? (
+            file ? (
+              <Viewer
+                file={file}
+                mode={file.kind === "markdown" ? mode : "source"}
+                content={currentText}
+                editable={editable}
+                rootDir={activeRootDir}
+                onOpenFile={openAbsolute}
+                onChange={(value) => {
+                  const key = activeKeyRef.current;
+                  if (!key) return;
+                  updateTab(key, (tab) => ({ ...tab, draft: value }));
+                  setSaveNotice(null);
+                }}
+                locale={locale}
+              />
+            ) : activeTab.error ? (
+              <div className="md-message is-error" role="alert">{activeTab.error}</div>
+            ) : (
+              <div className="md-message">{t("i18n.loading")}</div>
+            )
+          ) : (
+            <div className="md-empty">
+              <span>{label(locale, "md.pickFile")}</span>
+              <span className="md-empty-hint">{label(locale, "md.pickFileHint")}</span>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+    </div>
+  );
+}

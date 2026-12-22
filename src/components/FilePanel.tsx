@@ -1,0 +1,237 @@
+import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { FolderIcon, getFileIcon } from "./FileIcons";
+import { TabActions } from "./OpenFiles";
+import { label } from "@/lib/ui-labels";
+import type { TreeNode } from "@/types";
+
+interface FilePanelProps {
+  entries: TreeNode[];
+  expanded: ReadonlySet<string>;
+  onToggle: (path: string) => void;
+  activePath: string | null;
+  onOpen: (path: string) => void;
+  filter: string;
+  loading: boolean;
+  error: string | null;
+  locale: string;
+  labels: { loading: string; emptyFolder: string; noMatches: string };
+  /** Name of the open folder, rendered as the top row of the tree. */
+  rootName: string;
+  onCloseFolder: () => void;
+  /** Opened tabs that live inside this folder, keyed by path relative to the root. */
+  openFiles: Record<string, { dirty: boolean; saving: boolean }>;
+  onClose: (path: string) => void;
+  onSave: (path: string) => void;
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="10" height="10" viewBox="0 0 10 10" fill="none"
+      stroke="var(--text-dim)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
+      style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform 0.1s" }}
+      aria-hidden="true"
+    >
+      <polyline points="3 2 7 5 3 8" />
+    </svg>
+  );
+}
+
+/** Keeps files matching the query, and the folders that still hold one. */
+function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
+  const q = query.toLowerCase();
+  const out: TreeNode[] = [];
+  for (const node of nodes) {
+    if (node.type === "file") {
+      if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) out.push(node);
+      continue;
+    }
+    const children = node.children ? filterTree(node.children, query) : [];
+    if (node.name.toLowerCase().includes(q)) {
+      out.push({ ...node, children: node.children ?? [] });
+    } else if (children.length > 0) {
+      out.push({ ...node, children });
+    }
+  }
+  return out;
+}
+
+function TreeRows({
+  nodes, depth, expanded, onToggle, activePath, onOpen, openFiles, onClose, onSave, locale,
+}: {
+  nodes: TreeNode[];
+  depth: number;
+  expanded: ReadonlySet<string>;
+  onToggle: (path: string) => void;
+  activePath: string | null;
+  onOpen: (path: string) => void;
+  openFiles: Record<string, { dirty: boolean; saving: boolean }>;
+  onClose: (path: string) => void;
+  onSave: (path: string) => void;
+  locale: string;
+}) {
+  return (
+    <>
+      {nodes.map((node) => {
+        const pad = 8 + depth * 14;
+        if (node.type === "dir") {
+          const open = expanded.has(node.path);
+          return (
+            <Fragment key={node.path}>
+              <div
+                className="md-tree-row"
+                role="button"
+                tabIndex={0}
+                aria-expanded={open}
+                title={node.path}
+                style={{ paddingLeft: pad }}
+                onClick={() => onToggle(node.path)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onToggle(node.path); }
+                }}
+              >
+                <Chevron open={open} />
+                <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
+                  <FolderIcon size={14} open={open} />
+                </span>
+                <span className="md-tree-name is-dir">{node.name}</span>
+              </div>
+              {open && node.children && node.children.length > 0 && (
+                <TreeRows
+                  nodes={node.children}
+                  depth={depth + 1}
+                  expanded={expanded}
+                  onToggle={onToggle}
+                  activePath={activePath}
+                  onOpen={onOpen}
+                  openFiles={openFiles}
+                  onClose={onClose}
+                  onSave={onSave}
+                  locale={locale}
+                />
+              )}
+            </Fragment>
+          );
+        }
+        const active = activePath === node.path;
+        const opened = openFiles[node.path];
+        return (
+          <div
+            key={node.path}
+            className={`md-tree-row${active ? " is-active" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-current={active ? "true" : undefined}
+            title={node.path}
+            style={{ paddingLeft: pad }}
+            onClick={() => onOpen(node.path)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(node.path); }
+            }}
+          >
+            <span style={{ width: 10, flexShrink: 0 }} />
+            <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.85 }}>
+              {getFileIcon(node.name, 14)}
+            </span>
+            <span className="md-tree-name">{node.name}</span>
+            {opened && (
+              <TabActions
+                dirty={opened.dirty}
+                saving={opened.saving}
+                onSave={() => onSave(node.path)}
+                onClose={() => onClose(node.path)}
+                locale={locale}
+              />
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+export function FilePanel({
+  entries, expanded, onToggle, activePath, onOpen, filter, loading, error, locale, labels, rootName, onCloseFolder, openFiles, onClose, onSave,
+}: FilePanelProps) {
+  const query = filter.trim();
+  const filtered = useMemo(() => (query ? filterTree(entries, query) : entries), [entries, query]);
+  const [rootCollapsed, setRootCollapsed] = useState(false);
+
+  // While filtering, every folder that survived opens so matches show at once.
+  const filterExpanded = useMemo(() => {
+    if (!query) return expanded;
+    const all = new Set<string>();
+    const walk = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        if (node.type === "dir") { all.add(node.path); if (node.children) walk(node.children); }
+      }
+    };
+    walk(filtered);
+    return all;
+  }, [expanded, filtered, query]);
+
+  const rootOpen = !rootCollapsed || query.length > 0;
+  let body: ReactNode;
+  if (error) body = <div className="md-tree-note" role="alert">{error}</div>;
+  else if (loading && entries.length === 0) body = <div className="md-tree-note">{labels.loading}</div>;
+  else if (entries.length === 0 && !query) body = <div className="md-tree-note">{labels.emptyFolder}</div>;
+  else if (query && filtered.length === 0) body = <div className="md-tree-note">{label(locale, "md.noMatches")}</div>;
+  else if (rootOpen) {
+    body = (
+      <TreeRows
+        nodes={filtered}
+        depth={1}
+        expanded={filterExpanded}
+        onToggle={onToggle}
+        activePath={activePath}
+        onOpen={onOpen}
+        openFiles={openFiles}
+        onClose={onClose}
+        onSave={onSave}
+        locale={locale}
+      />
+    );
+  }
+
+  return (
+    <>
+      <div
+        className="md-tree-row md-tree-root"
+        role="button"
+        tabIndex={0}
+        aria-expanded={rootOpen}
+        style={{ paddingLeft: 8 }}
+        onClick={() => { if (!query) setRootCollapsed((value) => !value); }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (!query) setRootCollapsed((value) => !value);
+          }
+        }}
+      >
+        <Chevron open={rootOpen} />
+        <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
+          <FolderIcon size={14} open={rootOpen} />
+        </span>
+        <span className="md-tree-name is-dir">{rootName}</span>
+        <button
+          type="button"
+          className="md-tab-action md-tab-close"
+          title={label(locale, "md.closeFolder")}
+          aria-label={label(locale, "md.closeFolder")}
+          onClick={(event) => {
+            event.stopPropagation();
+            onCloseFolder();
+          }}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <line x1="2" y1="2" x2="8" y2="8" />
+            <line x1="8" y1="2" x2="2" y2="8" />
+          </svg>
+        </button>
+      </div>
+      {body}
+    </>
+  );
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200" viewBox="0 0 640 200">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#245bce"/>
+      <stop offset="1" stop-color="#8ccfe0"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="200" rx="12" fill="url(#g)"/>
+  <text x="40" y="92" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="34" font-weight="600">Pi MD</text>
+  <text x="40" y="132" fill="#e8f0ff" font-family="Segoe UI, sans-serif" font-size="18">Markdown reader · pi-web typography</text>
+</svg>
