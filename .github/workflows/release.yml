@@ -29,6 +29,10 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # The repository uses SHA-256 object format; actions/checkout runs a plain
+      # `git init`, which would create a SHA-1 repo and fail to fetch from it.
+      GIT_DEFAULT_HASH: sha256
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
