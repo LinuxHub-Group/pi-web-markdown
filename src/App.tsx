@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { label } from "@/lib/ui-labels";
+import { DeleteDialog } from "@/components/DeleteDialog";
 import { FilePanel } from "@/components/FilePanel";
 import { OpenFiles, type OpenFileItem } from "@/components/OpenFiles";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
 import { getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
-import type { FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
+import type { DeleteTarget, FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
 
 function readStored(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
@@ -151,6 +152,9 @@ export function App() {
   const [editBusy, setEditBusy] = useState(false);
   const editBusyRef = useRef(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // A single file opened from outside the folder tree starts without a folder;
   // the desktop shell appends ?single=1 to the launch URL in that case.
@@ -282,6 +286,14 @@ export function App() {
     setEditError(null);
   }, []);
 
+  const requestDelete = useCallback((target: TreeMenuTarget) => {
+    if (target.type === "root") return;
+    setCtxMenu(null);
+    clearTreeEdit();
+    setDeleteError(null);
+    setDeleteTarget({ path: target.path, name: target.name, type: target.type });
+  }, [clearTreeEdit]);
+
   const loadTree = useCallback(async (): Promise<TreeNode[]> => {
     try {
       const response = await fetch("/api/tree", { cache: "no-store" });
@@ -298,6 +310,71 @@ export function App() {
       setTreeLoading(false);
     }
   }, []);
+
+  const confirmDelete = useCallback(async () => {
+    if (!deleteTarget || deleteBusy) return;
+    const target = deleteTarget;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      const response = await fetch("/api/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: target.path }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setDeleteError(actionError(localeRef.current, data, response.status, "md.deleteFailed"));
+        return;
+      }
+      const covers = (rel: string) => rel === target.path
+        || (target.type === "dir" && rel.startsWith(`${target.path}/`));
+      // Close every tab that pointed inside what was just removed.
+      const root = rootDirRef.current;
+      const prev = tabsRef.current;
+      const removedKeys = new Set<string>();
+      if (root) {
+        for (const tab of prev) {
+          const rel = relativeToRoot(tab.abs, root);
+          if (rel && covers(rel)) removedKeys.add(tab.key);
+        }
+      }
+      if (removedKeys.size > 0) {
+        const next = prev.filter((tab) => !removedKeys.has(tab.key));
+        for (const key of removedKeys) fetchSeqRef.current.delete(key);
+        commitTabs(() => next);
+        const active = activeKeyRef.current;
+        if (active && removedKeys.has(active)) {
+          const start = prev.findIndex((tab) => tab.key === active);
+          const pick = prev.slice(start + 1).find((tab) => !removedKeys.has(tab.key))
+            ?? prev.slice(0, start).reverse().find((tab) => !removedKeys.has(tab.key))
+            ?? null;
+          setActiveKey(pick?.key ?? null);
+        }
+      }
+      setExpanded((state) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const path of state) {
+          if (covers(path)) { changed = true; continue; }
+          next.add(path);
+        }
+        if (!changed) return state;
+        saveExpanded(next);
+        return next;
+      });
+      const last = readStored("pi-md:last-file");
+      if (last && covers(last)) {
+        try { window.localStorage.removeItem("pi-md:last-file"); } catch { /* storage unavailable */ }
+      }
+      setDeleteTarget(null);
+      await loadTree();
+    } catch (cause) {
+      setDeleteError(`${label(localeRef.current, "md.deleteFailed")}: ${String((cause as Error)?.message || cause)}`);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }, [commitTabs, deleteBusy, deleteTarget, loadTree, setActiveKey]);
 
   const loadTab = useCallback(async (key: string, abs: string, opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
@@ -833,10 +910,16 @@ export function App() {
       text: label(locale, "md.menuRename"),
       run: () => startRename(target),
     });
+    const remove = (): MenuEntry => ({
+      key: "delete",
+      text: label(locale, "md.menuDelete"),
+      danger: true,
+      run: () => requestDelete(target),
+    });
     if (target.type === "file") {
-      menuEntries.push(rename());
+      menuEntries.push(rename(), "sep", remove());
     } else if (target.type === "dir") {
-      menuEntries.push(newFile(target.path), newDir(target.path), "sep", rename());
+      menuEntries.push(newFile(target.path), newDir(target.path), "sep", rename(), "sep", remove());
     } else {
       menuEntries.push(newFile(""), newDir(""));
       if (!target.blank) {
@@ -853,6 +936,15 @@ export function App() {
   const menuTop = ctxMenu
     ? Math.max(4, Math.min(ctxMenu.y, window.innerHeight - (menuEntries.length * 30 + 16)))
     : 0;
+  const deleteDirty = deleteTarget
+    ? tabs.some((tab) => {
+      if (!tabIsDirty(tab)) return false;
+      const rel = relativeToRoot(tab.abs, rootDir);
+      if (!rel) return false;
+      return rel === deleteTarget.path
+        || (deleteTarget.type === "dir" && rel.startsWith(`${deleteTarget.path}/`));
+    })
+    : false;
 
   return (
     <div className="md-app">
@@ -863,14 +955,14 @@ export function App() {
           </div>
           <button
             type="button"
-            className="md-icon-btn"
-            onClick={() => setSidebarOpen(false)}
-            title={label(locale, "md.hidePanel")}
-            aria-label={label(locale, "md.hidePanel")}
+            className="md-icon-btn md-settings-gear"
+            onClick={() => setSettingsOpen(true)}
+            title={label(locale, "md.settings")}
+            aria-label={label(locale, "md.settings")}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <line x1="9" y1="3" x2="9" y2="21" />
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
           </button>
           <button
@@ -888,14 +980,14 @@ export function App() {
           </button>
           <button
             type="button"
-            className="md-icon-btn md-settings-gear"
-            onClick={() => setSettingsOpen(true)}
-            title={label(locale, "md.settings")}
-            aria-label={label(locale, "md.settings")}
+            className="md-icon-btn"
+            onClick={() => setSidebarOpen(false)}
+            title={label(locale, "md.hidePanel")}
+            aria-label={label(locale, "md.hidePanel")}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>
         </div>
@@ -1106,6 +1198,17 @@ export function App() {
       </main>
 
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {deleteTarget && (
+        <DeleteDialog
+          target={deleteTarget}
+          dirty={deleteDirty}
+          busy={deleteBusy}
+          error={deleteError}
+          locale={locale}
+          onCancel={() => { if (!deleteBusy) { setDeleteTarget(null); setDeleteError(null); } }}
+          onConfirm={() => void confirmDelete()}
+        />
+      )}
       {ctxMenu && (
         <div
           ref={ctxMenuRef}

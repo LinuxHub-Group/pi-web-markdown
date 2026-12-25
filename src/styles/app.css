@@ -310,6 +310,105 @@
   background: var(--border);
 }
 
+/* Delete confirmation dialog. */
+.md-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.md-confirm-dialog {
+  width: min(360px, calc(100vw - 32px));
+  padding: 16px 18px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.28);
+}
+
+.md-confirm-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.md-confirm-target {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.md-confirm-hint {
+  margin: 8px 0 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.md-confirm-dirty {
+  color: var(--danger);
+}
+
+.md-confirm-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.md-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.md-confirm-btn {
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.md-confirm-btn:hover {
+  background: var(--bg-hover);
+}
+
+.md-confirm-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.md-confirm-btn.is-danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
+.md-confirm-btn.is-danger:hover {
+  background: var(--danger);
+  filter: brightness(1.08);
+}
+
+.md-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* ---------- sidebar sections: open files + folder tree ---------- */
 .md-side-section {
   min-width: 0;

@@ -1129,6 +1129,52 @@ async fn api_rename(State(state): State<Arc<ServerState>>, headers: HeaderMap, b
     json_response(StatusCode::OK, json!({ "ok": true, "from": old_rel, "to": new_rel }))
 }
 
+async fn api_delete(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let payload = match parse_json_body(&headers, &body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
+    if rel.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_path", "path is required");
+    }
+    let root = state.root();
+    let candidate = match resolve_candidate(&root, rel) {
+        Some(path) => path,
+        None => return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"),
+    };
+    let real = match stdfs::canonicalize(&candidate) {
+        Ok(path) => clean_path(path),
+        Err(_) => return api_error(StatusCode::NOT_FOUND, "not_found", "Not found"),
+    };
+    if !path_inside(&root, &real) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
+    }
+    let Some(deleted_rel) = relative_posix(&root, &real) else {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
+    };
+    if deleted_rel.is_empty() {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "The root folder cannot be deleted");
+    }
+    let meta = match stdfs::metadata(&real) {
+        Ok(meta) => meta,
+        Err(_) => return api_error(StatusCode::NOT_FOUND, "not_found", "Not found"),
+    };
+    let is_dir = meta.is_dir();
+    let result = if is_dir {
+        stdfs::remove_dir_all(&real)
+    } else {
+        stdfs::remove_file(&real)
+    };
+    if let Err(err) = result {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &err.to_string());
+    }
+    json_response(
+        StatusCode::OK,
+        json!({ "ok": true, "path": deleted_rel, "type": if is_dir { "dir" } else { "file" } }),
+    )
+}
+
 // ---------- handlers: raw files ----------
 
 #[derive(PartialEq)]
@@ -1386,6 +1432,7 @@ pub fn router(state: Arc<ServerState>) -> Router {
         .route("/api/mkdir", post(api_mkdir))
         .route("/api/create", post(api_create_file))
         .route("/api/rename", post(api_rename))
+        .route("/api/delete", post(api_delete))
         .route("/api/watch", get(api_watch))
         .route("/api/files/{*rest}", get(api_raw_file))
         .route("/api/{*rest}", any(api_not_found))

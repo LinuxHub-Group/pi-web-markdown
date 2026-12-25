@@ -539,6 +539,34 @@ async function handleRename(req, res) {
   sendJson(res, 200, { ok: true, from: oldRel, to: toPosix(path.relative(ROOT_REAL, target)) });
 }
 
+// Deleting is JSON-only for the same reason as create / rename above.
+async function handleDelete(req, res) {
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (!contentType.startsWith("application/json")) { sendJson(res, 415, { error: "Content-Type must be application/json", code: "bad_content_type" }); return; }
+  let body;
+  try { body = await readJsonBody(req); } catch (err) { sendJson(res, 400, { error: String(err.message || err), code: "invalid_json" }); return; }
+  const rel = body && typeof body.path === "string" ? body.path : "";
+  if (!rel) { sendJson(res, 400, { error: "path is required", code: "invalid_path" }); return; }
+  const abs = resolveInside(rel);
+  if (!abs) { sendJson(res, 403, { error: "Forbidden", code: "forbidden" }); return; }
+  let real;
+  try { real = await fsp.realpath(abs); } catch { sendJson(res, 404, { error: "Not found", code: "not_found" }); return; }
+  const relCheck = path.relative(ROOT_REAL, real);
+  if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) { sendJson(res, 403, { error: "Forbidden", code: "forbidden" }); return; }
+  const outRel = toPosix(relCheck);
+  if (!outRel) { sendJson(res, 403, { error: "The root folder cannot be deleted", code: "forbidden" }); return; }
+  const stat = await fsp.stat(real).catch(() => null);
+  if (!stat) { sendJson(res, 404, { error: "Not found", code: "not_found" }); return; }
+  try {
+    if (stat.isDirectory()) await fsp.rm(real, { recursive: true, force: false });
+    else await fsp.unlink(real);
+  } catch (err) {
+    sendJson(res, 500, { error: String(err && err.message || err), code: "failed" });
+    return;
+  }
+  sendJson(res, 200, { ok: true, path: outRel, type: stat.isDirectory() ? "dir" : "file" });
+}
+
 // ---------- file read (JSON) ----------
 async function handleFile(res, urlObj) {
   const relParam = urlObj.searchParams.get("path") || "";
@@ -606,11 +634,12 @@ const server = http.createServer(async (req, res) => {
       else await handleFile(res, urlObj);
       return;
     }
-    if (pathname === "/api/mkdir" || pathname === "/api/create" || pathname === "/api/rename") {
+    if (pathname === "/api/mkdir" || pathname === "/api/create" || pathname === "/api/rename" || pathname === "/api/delete") {
       if (req.method !== "POST") { sendJson(res, 405, { error: "Method not allowed", code: "method_not_allowed" }); return; }
       if (pathname === "/api/mkdir") await handleCreateEntry(req, res, true);
       else if (pathname === "/api/create") await handleCreateEntry(req, res, false);
-      else await handleRename(req, res);
+      else if (pathname === "/api/rename") await handleRename(req, res);
+      else await handleDelete(req, res);
       return;
     }
     if (pathname === "/api/root") {

@@ -38,3 +38,10 @@ export type TreeMenuTarget =
   | { type: "root"; blank: boolean }
   | { type: "dir"; path: string; name: string }
   | { type: "file"; path: string; name: string };
+
+/** Entry waiting for the delete confirmation dialog. */
+export interface DeleteTarget {
+  path: string;
+  name: string;
+  type: "dir" | "file";
+}
