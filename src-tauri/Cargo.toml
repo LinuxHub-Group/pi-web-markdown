@@ -1,6 +1,6 @@
 [package]
 name = "pi-web-markdown"
-version = "0.0.1"
+version = "0.0.2"
 description = "Pi Web MarkDown — local Markdown reader and source editor (Tauri 2 shell)"
 edition = "2021"
 rust-version = "1.90"

@@ -1,6 +1,6 @@
 {
   "name": "pi-web-markdown",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "description": "Pi Web MarkDown — local Markdown reader and source editor (pi-web markdown stack, Tauri 2 shell)",

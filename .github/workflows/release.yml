@@ -29,6 +29,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       # The repository uses SHA-256 object format; actions/checkout runs a plain
       # `git init`, which would create a SHA-1 repo and fail to fetch from it.
@@ -146,6 +147,7 @@ jobs:
     needs: build
     if: ${{ inputs.publish }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v4
         with:
