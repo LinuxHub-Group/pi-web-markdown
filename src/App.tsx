@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useI18n } from "@/hooks/useI18n";
 import { label } from "@/lib/ui-labels";
 import { DeleteDialog } from "@/components/DeleteDialog";
+import { EntryDialog } from "@/components/EntryDialog";
 import { FilePanel } from "@/components/FilePanel";
 import { OpenFiles, type OpenFileItem } from "@/components/OpenFiles";
 import { SettingsDialog } from "@/components/SettingsDialog";
@@ -559,7 +560,7 @@ export function App() {
     const edit = treeEditRef.current;
     if (!edit || editBusyRef.current) return;
     const name = editValueRef.current.trim();
-    if (!name) { clearTreeEdit(); return; }
+    if (!name) { setEditError(label(localeRef.current, "md.invalidName")); return; }
     if (edit.kind === "rename" && name === edit.name) { clearTreeEdit(); return; }
     editBusyRef.current = true;
     setEditBusy(true);
@@ -945,6 +946,18 @@ export function App() {
         || (deleteTarget.type === "dir" && rel.startsWith(`${deleteTarget.path}/`));
     })
     : false;
+  const editLocation = (() => {
+    if (!treeEdit) return "";
+    const rootName = info?.name ?? "";
+    let parent = "";
+    if (treeEdit.kind === "rename") {
+      parent = treeEdit.path.includes("/") ? treeEdit.path.slice(0, treeEdit.path.lastIndexOf("/")) : "";
+    } else {
+      parent = treeEdit.parent;
+    }
+    if (!parent) return rootName;
+    return rootName ? `${rootName} / ${parent}` : parent;
+  })();
 
   return (
     <div className="md-app">
@@ -1073,17 +1086,6 @@ export function App() {
                 onClose={closeTreeFile}
                 onSave={saveTreeFile}
                 onRowContextMenu={openTreeMenu}
-                edit={treeEdit}
-                editValue={editValue}
-                editBusy={editBusy}
-                editError={editError}
-                onEditChange={(value) => {
-                  editValueRef.current = value;
-                  setEditValue(value);
-                  if (editError) setEditError(null);
-                }}
-                onEditCommit={commitTreeEdit}
-                onEditCancel={clearTreeEdit}
                 filter={filter}
                 loading={treeLoading}
                 error={treeError}
@@ -1198,6 +1200,23 @@ export function App() {
       </main>
 
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {treeEdit && (
+        <EntryDialog
+          edit={treeEdit}
+          location={editLocation}
+          value={editValue}
+          busy={editBusy}
+          error={editError}
+          locale={locale}
+          onChange={(value) => {
+            editValueRef.current = value;
+            setEditValue(value);
+            if (editError) setEditError(null);
+          }}
+          onSubmit={() => void commitTreeEdit()}
+          onCancel={clearTreeEdit}
+        />
+      )}
       {deleteTarget && (
         <DeleteDialog
           target={deleteTarget}
