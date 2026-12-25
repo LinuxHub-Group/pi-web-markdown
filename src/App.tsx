@@ -6,7 +6,7 @@ import { OpenFiles, type OpenFileItem } from "@/components/OpenFiles";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
 import { getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
-import type { FilePayload, RootInfo, TreeNode, ViewMode } from "@/types";
+import type { FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
 
 function readStored(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
@@ -58,6 +58,19 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Turn a failed create / rename response into a short localized message. */
+function actionError(locale: string, data: unknown, status: number, fallbackKey: string): string {
+  const payload = data && typeof data === "object" ? data as { error?: unknown; code?: unknown } : {};
+  const code = typeof payload.code === "string" ? payload.code : "";
+  const prefix = label(locale, fallbackKey);
+  if (code === "exists") return `${prefix}: ${label(locale, "md.nameExists")}`;
+  if (code === "invalid_name" || code === "invalid_parent") return `${prefix}: ${label(locale, "md.invalidName")}`;
+  if (code === "forbidden") return `${prefix}: ${label(locale, "md.forbidden")}`;
+  if (code === "not_found") return `${prefix}: ${label(locale, "md.notFound")}`;
+  const detail = typeof payload.error === "string" && payload.error ? payload.error : `HTTP ${status}`;
+  return `${prefix}: ${detail}`;
 }
 
 function trimTrailingSlash(filePath: string): string {
@@ -127,6 +140,17 @@ export function App() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded);
   const [filter, setFilter] = useState("");
+
+  // File tree context menu and inline create / rename.
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; target: TreeMenuTarget } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const [treeEdit, setTreeEdit] = useState<TreeEdit | null>(null);
+  const treeEditRef = useRef<TreeEdit | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const editValueRef = useRef("");
+  const [editBusy, setEditBusy] = useState(false);
+  const editBusyRef = useRef(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   // A single file opened from outside the folder tree starts without a folder;
   // the desktop shell appends ?single=1 to the launch URL in that case.
@@ -204,6 +228,58 @@ export function App() {
       saveExpanded(next);
       return next;
     });
+  }, []);
+
+  /** Open `relPath` and every folder above it. */
+  const expandDir = useCallback((relPath: string) => {
+    if (!relPath) return;
+    setExpanded((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      let path = "";
+      for (const part of relPath.split("/")) {
+        path = path ? `${path}/${part}` : part;
+        if (!next.has(path)) { next.add(path); changed = true; }
+      }
+      if (!changed) return prev;
+      saveExpanded(next);
+      return next;
+    });
+  }, []);
+
+  const clearTreeEdit = useCallback(() => {
+    treeEditRef.current = null;
+    setTreeEdit(null);
+    editValueRef.current = "";
+    setEditValue("");
+    setEditError(null);
+  }, []);
+
+  const openTreeMenu = useCallback((target: TreeMenuTarget, x: number, y: number) => {
+    setCtxMenu({ x, y, target });
+  }, []);
+
+  const startCreate = useCallback((kind: "create-file" | "create-dir", parent: string) => {
+    setCtxMenu(null);
+    setFilter("");
+    if (parent) expandDir(parent);
+    const edit: TreeEdit = { kind, parent };
+    treeEditRef.current = edit;
+    setTreeEdit(edit);
+    editValueRef.current = "";
+    setEditValue("");
+    setEditError(null);
+  }, [expandDir]);
+
+  const startRename = useCallback((target: TreeMenuTarget) => {
+    if (target.type === "root") return;
+    setCtxMenu(null);
+    const edit: TreeEdit = { kind: "rename", path: target.path, type: target.type, name: target.name };
+    treeEditRef.current = edit;
+    setTreeEdit(edit);
+    editValueRef.current = target.name;
+    setEditValue(target.name);
+    setEditError(null);
   }, []);
 
   const loadTree = useCallback(async (): Promise<TreeNode[]> => {
@@ -364,6 +440,146 @@ export function App() {
     }
   }, [updateTab]);
 
+  /** Apply a rename to open tabs in place: new keys/paths, drafts kept, file payload refreshed. */
+  const applyRenameToTabs = useCallback((type: "dir" | "file", fromRel: string, toRel: string) => {
+    const root = rootDirRef.current;
+    if (!root) return;
+    const fromAbs = joinFilePath(root, fromRel);
+    const toAbs = joinFilePath(root, toRel);
+    const fromKey = pathKey(fromAbs);
+    const fromPrefix = `${fromKey}/`;
+    const remap = new Map<string, string>();
+    const nextTabs = tabsRef.current.map((tab) => {
+      const key = pathKey(tab.abs);
+      let newAbs: string | null = null;
+      if (key === fromKey) newAbs = toAbs;
+      else if (type === "dir" && key.startsWith(fromPrefix)) {
+        newAbs = joinFilePath(toAbs, tab.abs.slice(fromAbs.length + 1));
+      }
+      if (!newAbs) return tab;
+      remap.set(tab.key, pathKey(newAbs));
+      const slash = newAbs.lastIndexOf("/");
+      const name = slash >= 0 ? newAbs.slice(slash + 1) : newAbs;
+      const dir = slash >= 0 ? newAbs.slice(0, slash) : "";
+      const file = tab.file
+        ? { ...tab.file, abs: newAbs, name, dir, path: relativeToRoot(newAbs, root) ?? tab.file.path }
+        : null;
+      return { ...tab, key: pathKey(newAbs), abs: newAbs, file };
+    });
+    if (remap.size === 0) return;
+    commitTabs(() => nextTabs);
+    const active = activeKeyRef.current;
+    if (active && remap.has(active)) setActiveKey(remap.get(active)!);
+    for (const [oldKey, newKey] of remap) {
+      if (oldKey === newKey) continue;
+      fetchSeqRef.current.delete(oldKey);
+      const tab = nextTabs.find((item) => item.key === newKey);
+      if (tab) void loadTab(newKey, tab.abs, { silent: true });
+    }
+  }, [commitTabs, loadTab, setActiveKey]);
+
+  const commitTreeEdit = useCallback(async (): Promise<void> => {
+    const edit = treeEditRef.current;
+    if (!edit || editBusyRef.current) return;
+    const name = editValueRef.current.trim();
+    if (!name) { clearTreeEdit(); return; }
+    if (edit.kind === "rename" && name === edit.name) { clearTreeEdit(); return; }
+    editBusyRef.current = true;
+    setEditBusy(true);
+    setEditError(null);
+    const locale = localeRef.current;
+    const fallbackKey = edit.kind === "rename" ? "md.renameFailed" : "md.createFailed";
+    try {
+      if (edit.kind === "rename") {
+        const response = await fetch("/api/rename", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: edit.path, name }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setEditError(actionError(locale, data, response.status, fallbackKey));
+          return;
+        }
+        const fromRel = edit.path;
+        const toRel = typeof data.to === "string" && data.to
+          ? data.to
+          : fromRel.includes("/") ? `${fromRel.slice(0, fromRel.lastIndexOf("/"))}/${name}` : name;
+        clearTreeEdit();
+        if (edit.type === "dir") {
+          setExpanded((prev) => {
+            let changed = false;
+            const next = new Set<string>();
+            for (const path of prev) {
+              if (path === fromRel) { next.add(toRel); changed = true; }
+              else if (path.startsWith(`${fromRel}/`)) { next.add(`${toRel}${path.slice(fromRel.length)}`); changed = true; }
+              else next.add(path);
+            }
+            if (changed) saveExpanded(next);
+            return changed ? next : prev;
+          });
+        }
+        applyRenameToTabs(edit.type, fromRel, toRel);
+        await loadTree();
+        const activeTab = tabsRef.current.find((tab) => tab.key === activeKeyRef.current);
+        if (activeTab && folderOpenRef.current) {
+          const rel = relativeToRoot(activeTab.abs, rootDirRef.current);
+          if (rel) writeStored("pi-md:last-file", rel);
+        }
+        return;
+      }
+
+      const rel = edit.parent ? `${edit.parent}/${name}` : name;
+      const response = await fetch(edit.kind === "create-dir" ? "/api/mkdir" : "/api/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: rel }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setEditError(actionError(locale, data, response.status, fallbackKey));
+        return;
+      }
+      const createdRel = typeof data.path === "string" && data.path ? data.path : rel;
+      clearTreeEdit();
+      if (edit.kind === "create-dir") {
+        expandDir(createdRel);
+        await loadTree();
+      } else {
+        expandDir(createdRel.slice(0, Math.max(0, createdRel.lastIndexOf("/"))));
+        await loadTree();
+        openRelative(createdRel);
+      }
+    } catch (cause) {
+      setEditError(`${label(locale, fallbackKey)}: ${String((cause as Error)?.message || cause)}`);
+    } finally {
+      editBusyRef.current = false;
+      setEditBusy(false);
+    }
+  }, [applyRenameToTabs, clearTreeEdit, expandDir, loadTree, openRelative]);
+
+  // Dismiss the context menu on outside click, Escape, scrolling or window blur.
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!ctxMenuRef.current?.contains(event.target as Node)) close();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [ctxMenu]);
+
   // Ctrl/Cmd+S saves the active draft (source and split modes).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -436,7 +652,9 @@ export function App() {
     setTreeLoading(false);
     setTreeError(null);
     setFilter("");
-  }, [commitTabs, setActiveKey]);
+    setCtxMenu(null);
+    clearTreeEdit();
+  }, [clearTreeEdit, commitTabs, setActiveKey]);
 
   /** Show the folder section and merge any open tabs that live inside the new root. */
   const refreshFolder = useCallback(async () => {
@@ -596,6 +814,46 @@ export function App() {
   const closeTreeFile = (rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel)));
   const saveTreeFile = (rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel)));
 
+  type MenuEntry = { key: string; text: string; danger?: boolean; run: () => void } | "sep";
+  const menuEntries: MenuEntry[] = [];
+  if (ctxMenu) {
+    const target = ctxMenu.target;
+    const newFile = (parent: string): MenuEntry => ({
+      key: "new-file",
+      text: label(locale, "md.menuNewFile"),
+      run: () => startCreate("create-file", parent),
+    });
+    const newDir = (parent: string): MenuEntry => ({
+      key: "new-dir",
+      text: label(locale, "md.menuNewFolder"),
+      run: () => startCreate("create-dir", parent),
+    });
+    const rename = (): MenuEntry => ({
+      key: "rename",
+      text: label(locale, "md.menuRename"),
+      run: () => startRename(target),
+    });
+    if (target.type === "file") {
+      menuEntries.push(rename());
+    } else if (target.type === "dir") {
+      menuEntries.push(newFile(target.path), newDir(target.path), "sep", rename());
+    } else {
+      menuEntries.push(newFile(""), newDir(""));
+      if (!target.blank) {
+        menuEntries.push("sep", {
+          key: "close-folder",
+          text: label(locale, "md.closeFolder"),
+          danger: true,
+          run: closeFolder,
+        });
+      }
+    }
+  }
+  const menuLeft = ctxMenu ? Math.max(4, Math.min(ctxMenu.x, window.innerWidth - 176)) : 0;
+  const menuTop = ctxMenu
+    ? Math.max(4, Math.min(ctxMenu.y, window.innerHeight - (menuEntries.length * 30 + 16)))
+    : 0;
+
   return (
     <div className="md-app">
       <aside className={`md-sidebar${sidebarOpen ? "" : " is-hidden"}`}>
@@ -702,7 +960,13 @@ export function App() {
             </section>
           )}
           {folderOpen && (
-            <section className="md-side-section md-folder-section">
+            <section
+              className="md-side-section md-folder-section"
+              onContextMenu={(event) => {
+                event.preventDefault();
+                openTreeMenu({ type: "root", blank: true }, event.clientX, event.clientY);
+              }}
+            >
               <div className="md-side-section-head">
                 <span className="md-side-section-title">{label(locale, "md.folderSection")}</span>
               </div>
@@ -713,10 +977,21 @@ export function App() {
                 activePath={activeRelPath || null}
                 onOpen={openRelative}
                 rootName={info?.name ?? ""}
-                onCloseFolder={closeFolder}
                 openFiles={treeOpenFiles}
                 onClose={closeTreeFile}
                 onSave={saveTreeFile}
+                onRowContextMenu={openTreeMenu}
+                edit={treeEdit}
+                editValue={editValue}
+                editBusy={editBusy}
+                editError={editError}
+                onEditChange={(value) => {
+                  editValueRef.current = value;
+                  setEditValue(value);
+                  if (editError) setEditError(null);
+                }}
+                onEditCommit={commitTreeEdit}
+                onEditCancel={clearTreeEdit}
                 filter={filter}
                 loading={treeLoading}
                 error={treeError}
@@ -831,6 +1106,34 @@ export function App() {
       </main>
 
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {ctxMenu && (
+        <div
+          ref={ctxMenuRef}
+          className="md-ctx-menu"
+          role="menu"
+          style={{ left: menuLeft, top: menuTop }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          {menuEntries.map((entry, index) => (
+            entry === "sep" ? (
+              <div key={`sep-${index}`} className="md-ctx-sep" role="separator" />
+            ) : (
+              <button
+                key={entry.key}
+                type="button"
+                role="menuitem"
+                className={`md-ctx-item${entry.danger ? " is-danger" : ""}`}
+                onClick={() => {
+                  setCtxMenu(null);
+                  entry.run();
+                }}
+              >
+                {entry.text}
+              </button>
+            )
+          ))}
+        </div>
+      )}
     </div>
   );
 }

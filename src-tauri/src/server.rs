@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
-use std::fs as stdfs;
+use std::fs::{self as stdfs, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -18,7 +18,7 @@ use axum::extract::{DefaultBodyLimit, OriginalUri, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use include_dir::{include_dir, Dir};
@@ -925,6 +925,210 @@ async fn api_write_file(
     )
 }
 
+// ---------- handlers: create / rename inside the root ----------
+
+fn api_error(status: StatusCode, code: &'static str, message: &str) -> Response {
+    json_response(status, json!({ "error": message, "code": code }))
+}
+
+fn parse_json_body(headers: &HeaderMap, body: &[u8]) -> Result<Value, Response> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !content_type.starts_with("application/json") {
+        return Err(api_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "bad_content_type",
+            "Content-Type must be application/json",
+        ));
+    }
+    serde_json::from_slice(body)
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_json", "Invalid JSON"))
+}
+
+/// A single path segment typed by the user: no hidden names, no Windows
+/// reserved characters or device names, no leading/trailing spaces or dots.
+fn is_valid_entry_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 {
+        return false;
+    }
+    if name == "." || name == ".." || name.starts_with('.') || name.starts_with(' ') {
+        return false;
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return false;
+    }
+    if name.chars().any(|c| {
+        c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\')
+    }) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    !reserved
+}
+
+/// Split a root-relative target path into (parent, name), rejecting traversal.
+fn split_new_path(input: &str) -> Result<(String, String), Response> {
+    if is_abs_like(input) {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"));
+    }
+    let cleaned = input.replace('\\', "/");
+    let parts: Vec<&str> = cleaned.split('/').collect();
+    if parts.is_empty() || parts.iter().any(|part| part.is_empty() || *part == "." || *part == "..") {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_name", "Invalid name"));
+    }
+    let name = parts[parts.len() - 1].to_string();
+    if !is_valid_entry_name(&name) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_name", "Invalid name"));
+    }
+    Ok((parts[..parts.len() - 1].join("/"), name))
+}
+
+fn resolve_existing_dir(root: &Path, input: &str) -> Result<PathBuf, Response> {
+    let candidate = if input.is_empty() {
+        root.to_path_buf()
+    } else {
+        resolve_candidate(root, input)
+            .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"))?
+    };
+    let real = clean_path(
+        stdfs::canonicalize(&candidate)
+            .map_err(|_| api_error(StatusCode::NOT_FOUND, "not_found", "Not found"))?,
+    );
+    if !path_inside(root, &real) {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"));
+    }
+    if !real.is_dir() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_parent", "Parent is not a folder"));
+    }
+    Ok(real)
+}
+
+async fn create_entry(state: Arc<ServerState>, headers: HeaderMap, body: axum::body::Bytes, as_dir: bool) -> Response {
+    let payload = match parse_json_body(&headers, &body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
+    if rel.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "path is required");
+    }
+    let (parent_rel, name) = match split_new_path(rel) {
+        Ok(parts) => parts,
+        Err(response) => return response,
+    };
+    let root = state.root();
+    let parent = match resolve_existing_dir(&root, &parent_rel) {
+        Ok(dir) => dir,
+        Err(response) => return response,
+    };
+    let target = parent.join(&name);
+    if target.exists() {
+        return api_error(StatusCode::CONFLICT, "exists", "Already exists");
+    }
+    let result = if as_dir {
+        stdfs::create_dir(&target)
+    } else {
+        OpenOptions::new().write(true).create_new(true).open(&target).map(|_| ())
+    };
+    if let Err(err) = result {
+        return match err.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                api_error(StatusCode::CONFLICT, "exists", "Already exists")
+            }
+            _ => api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &err.to_string()),
+        };
+    }
+    let out_rel = relative_posix(&root, &canonical_clean(&target))
+        .unwrap_or_else(|| if parent_rel.is_empty() { name.clone() } else { format!("{parent_rel}/{name}") });
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "path": out_rel,
+            "type": if as_dir { "dir" } else { "file" },
+        }),
+    )
+}
+
+async fn api_mkdir(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    create_entry(state, headers, body, true).await
+}
+
+async fn api_create_file(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    create_entry(state, headers, body, false).await
+}
+
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let a = to_posix(a);
+    let b = to_posix(b);
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b
+    }
+}
+
+async fn api_rename(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let payload = match parse_json_body(&headers, &body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+    if rel.is_empty() || name.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "path and name are required");
+    }
+    if !is_valid_entry_name(name) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Invalid name");
+    }
+    let root = state.root();
+    let candidate = match resolve_candidate(&root, rel) {
+        Some(path) => path,
+        None => return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"),
+    };
+    let old = match stdfs::canonicalize(&candidate) {
+        Ok(path) => clean_path(path),
+        Err(_) => return api_error(StatusCode::NOT_FOUND, "not_found", "Not found"),
+    };
+    if !path_inside(&root, &old) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
+    }
+    let Some(old_rel) = relative_posix(&root, &old) else {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
+    };
+    if old_rel.is_empty() {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "The root folder cannot be renamed");
+    }
+    let Some(parent) = old.parent() else {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
+    };
+    let target = parent.join(name);
+    if name == base_name(&old) {
+        return json_response(StatusCode::OK, json!({ "ok": true, "from": old_rel, "to": old_rel }));
+    }
+    if target.exists() {
+        let same = stdfs::canonicalize(&target)
+            .map(|real| same_entry(&clean_path(real), &old))
+            .unwrap_or(false);
+        if !same {
+            return api_error(StatusCode::CONFLICT, "exists", "Already exists");
+        }
+    }
+    if let Err(err) = stdfs::rename(&old, &target) {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &err.to_string());
+    }
+    let new_rel = relative_posix(&root, &target).unwrap_or_else(|| name.to_string());
+    json_response(StatusCode::OK, json!({ "ok": true, "from": old_rel, "to": new_rel }))
+}
+
 // ---------- handlers: raw files ----------
 
 #[derive(PartialEq)]
@@ -1179,6 +1383,9 @@ pub fn router(state: Arc<ServerState>) -> Router {
         .route("/api/info", get(api_info))
         .route("/api/tree", get(api_tree))
         .route("/api/file", get(api_read_file).post(api_write_file))
+        .route("/api/mkdir", post(api_mkdir))
+        .route("/api/create", post(api_create_file))
+        .route("/api/rename", post(api_rename))
         .route("/api/watch", get(api_watch))
         .route("/api/files/{*rest}", get(api_raw_file))
         .route("/api/{*rest}", any(api_not_found))

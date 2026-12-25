@@ -27,3 +27,14 @@ export interface FilePayload {
 }
 
 export type ViewMode = "preview" | "source" | "split";
+
+/** Inline create / rename in progress in the file tree. */
+export type TreeEdit =
+  | { kind: "create-file" | "create-dir"; parent: string }
+  | { kind: "rename"; path: string; type: "dir" | "file"; name: string };
+
+/** Row that a file tree context menu was opened on. */
+export type TreeMenuTarget =
+  | { type: "root"; blank: boolean }
+  | { type: "dir"; path: string; name: string }
+  | { type: "file"; path: string; name: string };

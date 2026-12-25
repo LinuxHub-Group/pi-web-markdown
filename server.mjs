@@ -443,6 +443,102 @@ async function handleWriteFile(req, res) {
   sendJson(res, 200, { ok: true, size: next && next.size, mtime: next && next.mtimeMs });
 }
 
+// ---------- create / rename inside the root ----------
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function isValidEntryName(name) {
+  if (typeof name !== "string" || name.length === 0 || name.length > 255) return false;
+  if (name === "." || name === ".." || name.startsWith(".") || name.startsWith(" ")) return false;
+  if (name.endsWith(".") || name.endsWith(" ")) return false;
+  if (/[<>:"|?*\\/\x00-\x1f\x7f]/.test(name)) return false;
+  const stem = name.split(".")[0];
+  return !WIN_RESERVED.test(stem);
+}
+
+function splitNewPath(input) {
+  if (typeof input !== "string" || input.length === 0) return null;
+  const cleaned = input.replace(/\\/g, "/");
+  if (cleaned.startsWith("/") || /^[A-Za-z]:\//.test(cleaned)) return null;
+  const parts = cleaned.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
+  const name = parts.pop();
+  if (!isValidEntryName(name)) return null;
+  return { parentRel: parts.join("/"), name };
+}
+
+async function resolveExistingDir(parentRel) {
+  const abs = parentRel ? resolveInside(parentRel) : ROOT_REAL;
+  if (!abs) return null;
+  let real;
+  try { real = await fsp.realpath(abs); } catch { return null; }
+  const relCheck = path.relative(ROOT_REAL, real);
+  if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) return null;
+  const stat = await fsp.stat(real).catch(() => null);
+  if (!stat || !stat.isDirectory()) return null;
+  return real;
+}
+
+// Creation and renaming are JSON-only so a cross-origin page cannot trigger them with a simple form post.
+async function handleCreateEntry(req, res, asDir) {
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (!contentType.startsWith("application/json")) { sendJson(res, 415, { error: "Content-Type must be application/json", code: "bad_content_type" }); return; }
+  let body;
+  try { body = await readJsonBody(req); } catch (err) { sendJson(res, 400, { error: String(err.message || err), code: "invalid_json" }); return; }
+  const split = splitNewPath(body && body.path);
+  if (!split) { sendJson(res, 400, { error: "Invalid name", code: "invalid_name" }); return; }
+  const parent = await resolveExistingDir(split.parentRel);
+  if (!parent) { sendJson(res, 404, { error: "Parent folder not found", code: "not_found" }); return; }
+  const target = path.join(parent, split.name);
+  if (await fsp.lstat(target).catch(() => null)) { sendJson(res, 409, { error: "Already exists", code: "exists" }); return; }
+  try {
+    if (asDir) await fsp.mkdir(target);
+    else await fsp.writeFile(target, "", { encoding: "utf8", flag: "wx" });
+  } catch (err) {
+    if (err && err.code === "EEXIST") { sendJson(res, 409, { error: "Already exists", code: "exists" }); return; }
+    sendJson(res, 500, { error: String(err && err.message || err), code: "failed" });
+    return;
+  }
+  const outRel = toPosix(path.relative(ROOT_REAL, target));
+  sendJson(res, 200, { ok: true, path: outRel, type: asDir ? "dir" : "file" });
+}
+
+async function handleRename(req, res) {
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (!contentType.startsWith("application/json")) { sendJson(res, 415, { error: "Content-Type must be application/json", code: "bad_content_type" }); return; }
+  let body;
+  try { body = await readJsonBody(req); } catch (err) { sendJson(res, 400, { error: String(err.message || err), code: "invalid_json" }); return; }
+  const rel = body && typeof body.path === "string" ? body.path : "";
+  const name = body && typeof body.name === "string" ? body.name : "";
+  if (!rel || !name) { sendJson(res, 400, { error: "path and name are required", code: "invalid_name" }); return; }
+  if (!isValidEntryName(name)) { sendJson(res, 400, { error: "Invalid name", code: "invalid_name" }); return; }
+  const abs = resolveInside(rel);
+  if (!abs) { sendJson(res, 403, { error: "Forbidden", code: "forbidden" }); return; }
+  let real;
+  try { real = await fsp.realpath(abs); } catch { sendJson(res, 404, { error: "Not found", code: "not_found" }); return; }
+  const relCheck = path.relative(ROOT_REAL, real);
+  if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) { sendJson(res, 403, { error: "Forbidden", code: "forbidden" }); return; }
+  const oldRel = toPosix(relCheck);
+  if (!oldRel) { sendJson(res, 403, { error: "The root folder cannot be renamed", code: "forbidden" }); return; }
+  if (path.basename(real) === name) { sendJson(res, 200, { ok: true, from: oldRel, to: oldRel }); return; }
+  const target = path.join(path.dirname(real), name);
+  const existing = await fsp.realpath(target).catch(() => null);
+  if (existing) {
+    const same = process.platform === "win32"
+      ? toPosix(existing).toLowerCase() === toPosix(real).toLowerCase()
+      : existing === real;
+    if (!same) { sendJson(res, 409, { error: "Already exists", code: "exists" }); return; }
+  } else if (await fsp.lstat(target).catch(() => null)) {
+    sendJson(res, 409, { error: "Already exists", code: "exists" }); return;
+  }
+  try {
+    await fsp.rename(real, target);
+  } catch (err) {
+    sendJson(res, 500, { error: String(err && err.message || err), code: "failed" });
+    return;
+  }
+  sendJson(res, 200, { ok: true, from: oldRel, to: toPosix(path.relative(ROOT_REAL, target)) });
+}
+
 // ---------- file read (JSON) ----------
 async function handleFile(res, urlObj) {
   const relParam = urlObj.searchParams.get("path") || "";
@@ -508,6 +604,13 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/api/file") {
       if (req.method === "POST") await handleWriteFile(req, res);
       else await handleFile(res, urlObj);
+      return;
+    }
+    if (pathname === "/api/mkdir" || pathname === "/api/create" || pathname === "/api/rename") {
+      if (req.method !== "POST") { sendJson(res, 405, { error: "Method not allowed", code: "method_not_allowed" }); return; }
+      if (pathname === "/api/mkdir") await handleCreateEntry(req, res, true);
+      else if (pathname === "/api/create") await handleCreateEntry(req, res, false);
+      else await handleRename(req, res);
       return;
     }
     if (pathname === "/api/root") {
