@@ -1,6 +1,6 @@
-# M0 / M1 / M2 回归与验收
+# M0 / M1 / M2 / M3 回归与验收
 
-基线为 `v0.0.2`，M1、M2 功能在开发工作树中验证。以下测试不用真实知识库，也不应使用私人剪贴板内容。Windows 项目未实测的地方留空，不用 Linux 数值代替。
+基线为 `v0.0.2`，M1、M2、M3 功能在开发工作树中验证。以下测试不用真实知识库，也不应使用私人剪贴板内容。Windows 项目未实测的地方留空，不用 Linux 数值代替。
 
 ## 自动回归
 
@@ -15,11 +15,20 @@ PI_MD_TEST_BACKEND=rust npm run test:api
 cargo test --manifest-path server-core/Cargo.toml --locked
 ```
 
-`npm test` 依次跑 `test:paste`、`test:documents` 和 `test:api`（默认浏览器宿主）。PowerShell 用 `$env:PI_MD_TEST_BACKEND='rust'` 后运行 `npm run test:api`，完成后 `Remove-Item Env:PI_MD_TEST_BACKEND`。两端复用同一批临时目录用例。具体请求、错误码和宿主差异见[文件服务回归](../tests/api/README.md)。
+`npm test` 依次跑 `test:paste`、`test:documents`、`test:reading` 和 `test:api`（默认浏览器宿主）。PowerShell 用 `$env:PI_MD_TEST_BACKEND='rust'` 后运行 `npm run test:api`，完成后 `Remove-Item Env:PI_MD_TEST_BACKEND`。两端复用同一批临时目录用例。具体请求、错误码和宿主差异见[文件服务回归](../tests/api/README.md)。
 
-Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs) 10 项、[文档和模拟 IndexedDB](../tests/documents.test.mjs) 4 项、浏览器和模拟桌面宿主各 17 项、Rust CLI 2 项全部通过。`node server.mjs` 回环启动、静态 HTML/JS 和示例目录读取通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
+Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs) 11 项、[文档和模拟 IndexedDB](../tests/documents.test.mjs) 7 项、[阅读导航](../tests/reading.test.mjs)和[静态渲染](../tests/preview.test.mjs)共 11 项、浏览器宿主 35 项、模拟桌面宿主 36 项、Rust 原生拖入字节检查和 CLI 共 3 项全部通过。`node server.mjs` 回环启动、静态 HTML/JS 和示例目录读取通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
 
 原有覆盖风险不再作为 TODO：读取 A，草稿 B，外部程序写 C，即使相同大小与时间戳且没有 SSE，写入仍返回 409，磁盘保留 C。没有版本的旧保存请求返回 428。该检查不能阻止外部进程在最后一次核验和替换之间写入。
+
+## M3 · Windows 桌面验收（待测）
+
+自动测试已在临时库中将一张样例 PNG 随笔记保存，复制整个目录并切换到新库，按 `STM32G431` 查到笔记，核对新库相对路径的图片字节，再外部改成 `STM32G474` 验证新旧查询。它不模拟真实剪贴板、原生撤销、屏幕坐标或滚动布局。
+
+1. 临时库中打开分栏，输入测试条件，截图后粘贴、撤销、重做。确认保存前没有写 `assets/`，预览可见；另测粘贴后改名、舍弃、强制退出再从恢复中心找回，Excel 表格仍优先按表格粘贴。
+2. 在 100% / 125% 缩放下，从外部目录拖入图片和 PDF。落在源码区则插入链接，落在其他区域则打开文件。独立文件启动时不能添加附件或搜索其父目录；明确打开该目录后可以。验证同名、只读、附件目录为 junction、保存失败重试均不破坏既有文件。
+3. 保存后关闭程序，复制库并离线打开副本，用 `Ctrl+Shift+F` 查询中文、`STM32G431`、`TIM1_CCR4`。点击查看波形，修改副本的芯片型号，确认搜索结果刷新且原库未变。快速更改查询并切库，不能出现旧结果。
+4. 在有 Frontmatter、公式、表格、代码、长段落和重复标题的文档中测试大纲跳转、源码选区、分栏滚动位置。用 `Alt+←` / `Alt+→` 验证同文档、跨文档往返，再测试重命名、删除和重启。
 
 ## M2 · Windows 桌面验收（待测）
 
