@@ -2,6 +2,8 @@
 
 把 [agegr/pi-web](https://github.com/agegr/pi-web)（基于 **0.23.0** 版本的 Markdown 预览）单独剥离出来的本地 Markdown 查看器与源码编辑器：保留原有的渲染管线、排版样式和主题设置，去掉智能体、会话、Git、终端等与阅读无关的部分。
 
+**发展方向：阅读优先，轻量编辑。** 以普通 Markdown 目录作为个人知识库，方便人阅读、记笔记和粘贴资料，也方便外部 AI 工具整理文件。规划中的截图粘贴、保存冲突保护和全文搜索见[开发计划](docs/ROADMAP.md)，不属于下方已发布特性。
+
 ![预览](docs/screenshots/01-preview.png)
 
 ![预览模式](docs/screenshots/03-split.png)
@@ -17,6 +19,14 @@
 - **外观设置**：14 套主题，界面 / 等宽 / 正文字体、字号、内容宽度，界面支持简体中文、繁體中文、English、한국어、Русский。
 - **桌面版**：基于 Tauri 2，文件服务内嵌在 Rust 进程里，提供**安装版**与**免安装版**，单个 exe 开箱即用，无需浏览器或额外运行环境。
 
+## 开发版：粘贴到 Markdown 笔记
+
+以下功能已接入开发源码，未包含在 `v0.0.2` 发行包中。仅在可编辑 Markdown 的源码区（含分栏）生效，不改变手动保存方式。
+
+- `Ctrl+V`：优先使用剪贴板提供的 Markdown 原文，否则将网页标题、列表、链接、代码和简单表格转换为 Markdown。Excel 提供 HTML 表格或显式 TSV 时，首行作为表头。
+- `Ctrl+Shift+V`：使用系统纯文本粘贴。只有纯文本时不猜测格式，保留代码缩进和制表符。合并单元格、嵌套表格等无法可靠转换时回退到原生粘贴。
+- 转换 HTML 时不下载或插入网页图片。截图粘贴尚未实现。当前版本没有保存冲突保护，请避免和外部工具同时修改同一篇笔记。
+
 ## 下载使用
 
 到 [Releases](https://github.com/LinuxHub-Group/pi-web-markdown/releases) 下载 Windows 发行版本，任选一种：
@@ -31,8 +41,11 @@
 
 ## 开发
 
-项目由两部分组成：Vite + React 19 + TypeScript 前端（渲染与文件面板），以及 Tauri 2 桌面壳（Rust，内嵌本地文件服务）。构建步骤、版本发布流程与开发约定集中在 `docs/`：
+当前桌面版和浏览器版共用 Vite + React 19 + TypeScript 前端。桌面版由 Tauri 2 内嵌 Rust 文件服务，浏览器版由 `server.mjs` 提供本地服务。
 
+- [架构决策：方案 A 的取舍与数据边界](docs/ARCHITECTURE.md)
+- [开发计划与验收标准](docs/ROADMAP.md)
+- [自动回归、性能样例与 Windows 验收](docs/VALIDATION.md)
 - [构建与发布指南](docs/BUILD.md)
 - [开发约定](docs/DEVELOPMENT.md)
 
