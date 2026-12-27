@@ -10,8 +10,8 @@ export class FileApiError extends Error {
 }
 
 /** Only accept a successful JSON response. Never acknowledge an empty/HTML save response. */
-export async function fileRequest<T>(endpoint: string, body?: object): Promise<T> {
-  const response = await fetch(endpoint, body === undefined ? { cache: "no-store" } : {
+export async function fileRequest<T>(endpoint: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(endpoint, body === undefined ? { cache: "no-store", signal } : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

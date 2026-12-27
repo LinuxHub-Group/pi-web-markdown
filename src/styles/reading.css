@@ -1,0 +1,13 @@
+.md-outline .md-side-section-head {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  background: var(--bg-panel);
+}
+
+.md-outline-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
+}

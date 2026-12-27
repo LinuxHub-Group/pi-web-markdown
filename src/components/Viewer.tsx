@@ -1,5 +1,5 @@
-import { type MouseEvent, useMemo, useRef } from "react";
-import { pasteIntoEditor } from "@/lib/markdown-paste";
+import { type MouseEvent, type ReactNode, useMemo } from "react";
+import { useBlobUrl, useEditorInput, type AttachmentProps } from "@/hooks/useAttachments";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
@@ -10,16 +10,16 @@ import { resolveLocalFileHref, resolveReaderFileLink, shouldOpenLocalFileInApp }
 import {
   isExternalMarkdownHref,
   jumpToMarkdownFragment,
-  markdownPreviewRehypePlugins,
   markdownPreviewRemarkPlugins,
   markdownUrlTransform,
-  normalizeDisplayMath,
+  preparePreview,
 } from "@/lib/markdown";
 import { isPlantUmlLang } from "@/lib/plantuml";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import type { FilePayload } from "@/types";
+import type { DraftAsset } from "@/lib/attachments";
 
-interface ViewerProps {
+interface ViewerProps extends AttachmentProps {
   file: FilePayload;
   mode: "preview" | "source" | "split";
   /** Current text: the saved content, or the unsaved draft while editing. */
@@ -28,8 +28,13 @@ interface ViewerProps {
   /** Absolute path of the reader's root folder; local links are confined to it. */
   rootDir: string;
   onOpenFile: (target: string) => void;
-  onChange: (value: string) => void;
   locale: string;
+}
+
+function PendingAsset({ asset, alt, children }: { asset: DraftAsset; alt?: string; children?: ReactNode }) {
+  const url = useBlobUrl(asset.blob);
+  if (!url) return null;
+  return alt !== undefined ? <img src={url} alt={alt} /> : <a href={url} download={asset.name}>{children}</a>;
 }
 
 function rawUrl(absPath: string): string {
@@ -41,17 +46,15 @@ function rawUrl(absPath: string): string {
  * (markdownPreviewRemarkPlugins / markdownPreviewRehypePlugins, CodeBlock,
  * MermaidBlock, PlantUmlBlock, FrontmatterCard, local file links).
  */
-function MarkdownPreview({ file, content, rootDir, onOpenFile }: { file: FilePayload; content: string; rootDir: string; onOpenFile: (target: string) => void }) {
+function MarkdownPreview({ file, content, rootDir, onOpenFile, assets }: ViewerProps) {
   const markdownDirectory = getFileDirectory(file.abs);
+  const pending = useMemo(() => new Map(assets?.map(asset => [`assets/${asset.name}`, asset])), [assets]);
 
   const frontmatter = useMemo(
     () => splitMarkdownMetadata(content),
     [content],
   );
-  const body = useMemo(
-    () => (frontmatter ? normalizeDisplayMath(frontmatter.body) : ""),
-    [frontmatter],
-  );
+  const preview = useMemo(() => preparePreview(content, frontmatter.body), [content, frontmatter]);
 
   const components = useMemo<Components>(() => ({
     code({ className, children, ...props }) {
@@ -65,8 +68,8 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile }: { file: FilePay
       }
       return <code className={className} {...props}>{children}</code>;
     },
-    pre({ children }) {
-      return <>{children}</>;
+    pre({ children, node }) {
+      return <div data-source-line={node?.properties.dataSourceLine}>{children}</div>;
     },
     a({ href, children, ...props }) {
       delete props.node;
@@ -74,6 +77,8 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile }: { file: FilePay
       if (href.startsWith("#")) {
         return <a href={href} {...props} onClick={jumpToMarkdownFragment}>{children}</a>;
       }
+      const attachment = pending.get(href.replace(/^\.\//, ""));
+      if (attachment) return <PendingAsset asset={attachment}>{children}</PendingAsset>;
       const linkedFile = resolveReaderFileLink(href, markdownDirectory, rootDir);
       if (!linkedFile) {
         if (isExternalMarkdownHref(href)) {
@@ -95,11 +100,13 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile }: { file: FilePay
     img({ src, alt, ...props }) {
       delete props.node;
       const imagePath = typeof src === "string" ? resolveLocalFileHref(src, markdownDirectory, rootDir) : null;
+      const attachment = typeof src === "string" ? pending.get(src.replace(/^\.\//, "")) : undefined;
+      if (attachment) return <PendingAsset asset={attachment} alt={alt ?? ""} />;
       const imageSrc = imagePath ? rawUrl(imagePath) : src;
       // eslint-disable-next-line @next/next/no-img-element
       return <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;
     },
-  }), [markdownDirectory, rootDir, onOpenFile]);
+  }), [markdownDirectory, rootDir, onOpenFile, pending]);
 
   return (
     <div className="md-preview-column">
@@ -107,33 +114,30 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile }: { file: FilePay
         {frontmatter?.data && <FrontmatterCard data={frontmatter.data} />}
         <ReactMarkdown
           remarkPlugins={markdownPreviewRemarkPlugins}
-          rehypePlugins={markdownPreviewRehypePlugins}
+          rehypePlugins={preview.plugins}
           urlTransform={markdownUrlTransform}
           components={components}
         >
-          {body}
+          {preview.text}
         </ReactMarkdown>
       </div>
     </div>
   );
 }
 
-function SourceEditor({ value, editable, markdown, onChange, locale }: {
-  value: string;
-  editable: boolean;
-  markdown: boolean;
-  onChange: (value: string) => void;
-  locale: string;
-}) {
-  const composing = useRef(false);
-  const plainPaste = useRef(false);
+function SourceEditor(props: ViewerProps) {
+  const { content, editable, file, locale } = props;
+  const markdown = file.kind === "markdown";
+  const { ref, change, composing, plainPaste, onPaste, onDragOver, onDrop } = useEditorInput(props, markdown);
   return (
     <div className="md-editor-wrap">
       <textarea
         className="md-editor"
-        value={value}
+        ref={ref}
+        data-drop-id={editable && markdown ? props.documentId : undefined}
+        value={content}
         readOnly={!editable}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => change(event.target.value)}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; }}
         onKeyDown={(event) => {
@@ -141,10 +145,9 @@ function SourceEditor({ value, editable, markdown, onChange, locale }: {
         }}
         onKeyUp={() => { plainPaste.current = false; }}
         onBlur={() => { plainPaste.current = false; composing.current = false; }}
-        onPaste={(event) => {
-          if (!markdown || !editable || composing.current || plainPaste.current) return;
-          pasteIntoEditor(event, event.currentTarget, onChange);
-        }}
+        onPaste={onPaste}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
@@ -157,10 +160,11 @@ function SourceEditor({ value, editable, markdown, onChange, locale }: {
   );
 }
 
-export function Viewer({ file, mode, content, editable, rootDir, onOpenFile, onChange, locale }: ViewerProps) {
+export function Viewer(props: ViewerProps) {
+  const { file, mode, locale } = props;
   const editor = (
     <div className="md-source-wrap md-source-editor-wrap">
-      <SourceEditor value={content} editable={editable} markdown={file.kind === "markdown"} onChange={onChange} locale={locale} />
+      <SourceEditor {...props} />
     </div>
   );
 
@@ -170,13 +174,13 @@ export function Viewer({ file, mode, content, editable, rootDir, onOpenFile, onC
       return (
         <div className="md-split">
           <div className="md-split-pane md-split-preview">
-            <MarkdownPreview file={file} content={content} rootDir={rootDir} onOpenFile={onOpenFile} />
+            <MarkdownPreview {...props} />
           </div>
           <div className="md-split-pane md-split-source">{editor}</div>
         </div>
       );
     }
-    return <MarkdownPreview file={file} content={content} rootDir={rootDir} onOpenFile={onOpenFile} />;
+    return <MarkdownPreview {...props} />;
   }
 
   if (file.kind === "text") {

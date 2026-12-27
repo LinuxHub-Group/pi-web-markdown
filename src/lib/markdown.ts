@@ -159,7 +159,10 @@ function rewriteEscapedInlineCodeBackticks(line: string): string {
 // opening run is kept (no lookbehind, see AGENTS.md).
 const inlineCodeSpanPattern = /(^|[^`])(`+)(?!`)[^\n]*?[^`\n]\2(?!`)/g;
 
-export function normalizeDisplayMath(markdown: string): string {
+// Optional one-based map for preview navigation. A synthesized math fence
+// belongs to the same original line as the formula next to it.
+export function normalizeDisplayMath(markdown: string, sourceLines?: number[]): string {
+  const extraLines = new Set<number>();
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const normalized: string[] = [];
@@ -237,6 +240,7 @@ export function normalizeDisplayMath(markdown: string): string {
           `${bracketLine.prefix}${bracketDisplayOneLine[1]}${math}`,
           `${bracketLine.prefix}${bracketDisplayOneLine[1]}$$`,
         );
+        extraLines.add(normalized.length - 1).add(normalized.length);
         continue;
       }
     }
@@ -250,6 +254,7 @@ export function normalizeDisplayMath(markdown: string): string {
           `${bracketLine.prefix}${looseBracketDisplayOneLine[1]}${math}`,
           `${bracketLine.prefix}${looseBracketDisplayOneLine[1]}$$`,
         );
+        extraLines.add(normalized.length - 1).add(normalized.length);
         continue;
       }
     }
@@ -284,6 +289,7 @@ export function normalizeDisplayMath(markdown: string): string {
           `${displayMathMatch[1]}${math}`,
           `${displayMathMatch[1]}$$`,
         );
+        extraLines.add(normalized.length - 1).add(normalized.length);
         continue;
       }
     }
@@ -308,11 +314,13 @@ export function normalizeDisplayMath(markdown: string): string {
         );
         if (closing) {
           normalized.push(`${indent}$$`, `${indent}${firstLine}`);
+          extraLines.add(normalized.length);
           for (let j = index + 1; j < closing.index; j++) {
             normalized.push(indentDisplayMathContent(lines[j], indent));
           }
           if (closing.content) normalized.push(`${indent}${closing.content}`);
           normalized.push(`${indent}$$`);
+          if (closing.content) extraLines.add(normalized.length);
           index = closing.index;
           continue;
         }
@@ -343,6 +351,7 @@ export function normalizeDisplayMath(markdown: string): string {
         }
         if (closing.content) normalized.push(`${indent}${closing.content}`);
         normalized.push(`${indent}$$`);
+        if (closing.content) extraLines.add(normalized.length);
         index = closing.index;
         continue;
       }
@@ -351,6 +360,13 @@ export function normalizeDisplayMath(markdown: string): string {
     normalized.push(normalizeInlineLatexMath(line));
   }
 
+  if (sourceLines) {
+    let original = 0;
+    for (let i = 1; i <= normalized.length; ++i) {
+      if (!extraLines.has(i)) ++original;
+      sourceLines[i] = original;
+    }
+  }
   return normalized.join(lineBreak);
 }
 
@@ -908,6 +924,28 @@ export const markdownDocumentRehypePlugins: ReactMarkdownOptions["rehypePlugins"
   rehypeDisplayMathSource,
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];
+
+// Run after sanitization, deriving locations from the parser, never from raw HTML.
+export function preparePreview(source: string, body: string) {
+  const lines: number[] = [];
+  const text = normalizeDisplayMath(body, lines);
+  const offset = source.slice(0, source.length - body.length).match(/\r\n?|\n/g)?.length ?? 0;
+  const sourceLine = (line: number) => offset + (lines[line] ?? line);
+  const markBlocks: Plugin<[], HastRoot> = () => tree => {
+    function mark(parent: HastElement | HastRoot) {
+      for (const node of parent.children) {
+        if (node.type !== "element") continue;
+        const start = node.position?.start.line;
+        if (start && /^(h[1-6]|p|li|pre|tr|blockquote|hr|details|summary|img)$/.test(node.tagName)) {
+          node.properties.dataSourceLine = sourceLine(start);
+        }
+        if (node.tagName !== "math" && node.tagName !== "svg") mark(node);
+      }
+    }
+    mark(tree);
+  };
+  return { text, sourceLine, plugins: [...(markdownPreviewRehypePlugins ?? []), markBlocks] };
+}
 
 export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,

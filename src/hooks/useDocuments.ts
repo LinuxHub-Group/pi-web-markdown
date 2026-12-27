@@ -3,9 +3,10 @@ import type { FilePayload } from "@/types";
 import { label } from "@/lib/ui-labels";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { discardDraft, storeDraft } from "@/lib/drafts";
+import { assetPayload } from "@/lib/attachments";
 import { observeFile, savedTab, snapshot, type OpenTab, type SavedFile } from "@/lib/documents";
 
-export function useDocuments(localeRef: { current: string }) {
+export function useDocuments(localeRef: { current: string }, folderOpen: { current: boolean }, rootDir: { current: string }) {
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const tabsRef = useRef<OpenTab[]>([]);
   const reads = useRef(new Map<string, symbol>());
@@ -23,7 +24,8 @@ export function useDocuments(localeRef: { current: string }) {
       if (prev && tab.abs !== prev.abs) reads.current.delete(prev.id);
       if (tab.draft === null) {
         if (prev?.draft != null) void discardDraft(tab.id).catch(() => setDraftFailed(true));
-      } else if (tab.draft !== prev?.draft || tab.abs !== prev.abs || tab.file?.version !== prev.file?.version) {
+      } else if (tab.draft !== prev?.draft || tab.abs !== prev.abs || tab.file?.version !== prev.file?.version
+        || tab.root !== prev.root || tab.assets !== prev.assets) {
         const record = snapshot(tab);
         if (record) void storeDraft(record).catch(() => setDraftFailed(true));
         else setDraftFailed(true);
@@ -72,7 +74,13 @@ export function useDocuments(localeRef: { current: string }) {
     // Resolve by document identity, not path: it may have moved or closed.
     const find = () => tabsRef.current.find(item => item.id === tab.id);
     try {
-      const data = await fileRequest<SavedFile>("/api/file", { path: abs, version, content: text });
+      const payload = await assetPayload(text, tab.assets);
+      if (!find()) return;
+      if (payload.assets && (!folderOpen.current || tab.root !== rootDir.current)) {
+        throw new FileApiError(409, "root_changed", "Folder changed");
+      }
+      const data = await fileRequest<SavedFile>("/api/file", { path: abs, version, content: text,
+        ...(payload.assets ? { root: tab.root, ...payload } : {}) });
       if (!data.version) throw new Error("Missing file version");
       const current = find();
       if (!current) return;
@@ -83,15 +91,17 @@ export function useDocuments(localeRef: { current: string }) {
     } catch (cause) {
       const current = find();
       if (!current) return;
-      const conflict = cause instanceof FileApiError && (cause.status === 409 || cause.status === 404);
+      const conflict = cause instanceof FileApiError && (cause.code === "conflict" || cause.status === 404);
       updateTab(current.key, item => ({ ...item, saving: false, conflict: conflict ? { disk: null } : undefined }));
-      if (!conflict) setSaveNotice(`${label(localeRef.current, "md.saveFailed")}: ${(cause as Error).message}`);
+      if (!conflict) setSaveNotice(cause instanceof FileApiError && cause.code === "root_changed"
+        ? label(localeRef.current, "md.assetFolder")
+        : `${label(localeRef.current, "md.saveFailed")}: ${(cause as Error).message}`);
     } finally {
       // Cover notifications missed while writing, including writes by other processes.
       const current = find();
       if (current) void loadTab(current.key, current.abs, { silent: true });
     }
-  }, [loadTab, localeRef, updateTab]);
+  }, [loadTab, localeRef, folderOpen, rootDir, updateTab]);
 
   return { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed };
 }

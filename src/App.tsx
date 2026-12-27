@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useReading } from "@/hooks/useReading";
+import { assetPayload } from "@/lib/attachments";
+import { Outline } from "@/components/Outline";
+import { SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
 import { editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
@@ -130,6 +134,8 @@ export function App() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded);
   const [filter, setFilter] = useState("");
+  const [panel, setPanel] = useState<"files" | "search" | "outline">("files");
+  const [revision, setRevision] = useState(0);
 
   // File tree context menu and inline create / rename.
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; target: TreeMenuTarget } | null>(null);
@@ -152,7 +158,7 @@ export function App() {
   );
   const folderOpenRef = useRef(folderOpen);
 
-  const { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed } = useDocuments(localeRef);
+  const { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed } = useDocuments(localeRef, folderOpenRef, rootDirRef);
   const [recovery, setRecovery] = useState<{ root: string; drafts: Draft[] } | null>(null);
   const treeRequest = useRef(0);
   const infoRequest = useRef(0);
@@ -179,6 +185,7 @@ export function App() {
     if (dir !== rootDirRef.current) {
       treeRequest.current++;
       setRecovery(null);
+      setPanel("files");
       setDeleteTarget(null);
       setCtxMenu(null);
       treeEditRef.current = null;
@@ -288,6 +295,7 @@ export function App() {
       if (seq !== treeRequest.current || rootOfInfo(data) !== rootDirRef.current) return [];
       const entries: TreeNode[] = Array.isArray(data.entries) ? data.entries : [];
       setTree(entries);
+      setRevision(value => value + 1);
       setTreeError(null);
       return entries;
     } catch (cause) {
@@ -299,7 +307,7 @@ export function App() {
     }
   }, []);
 
-  const confirmDelete = useCallback(async () => {
+  async function confirmDelete() {
     if (!deleteTarget || deleteBusy) return;
     const target = deleteTarget;
     setDeleteBusy(true);
@@ -308,6 +316,7 @@ export function App() {
       const origin = rootDirRef.current;
       await fileRequest("/api/delete", { path: target.path, root: origin });
       if (origin !== rootDirRef.current) return;
+      reading.forget(joinFilePath(origin, target.path));
       const covers = (rel: string) => rel === target.path
         || (target.type === "dir" && rel.startsWith(`${target.path}/`));
       // Close every tab that pointed inside what was just removed.
@@ -354,7 +363,7 @@ export function App() {
     } finally {
       setDeleteBusy(false);
     }
-  }, [commitTabs, deleteBusy, deleteTarget, loadTree, setActiveKey]);
+  }
 
   const activateTab = useCallback((key: string) => {
     setActiveKey(key);
@@ -391,6 +400,13 @@ export function App() {
     void loadTab(key, abs);
   }, [activateTab, commitTabs, expandAncestors, loadTab, setActiveKey]);
 
+  const activeTab = tabs.find((tab) => tab.key === activeKey) ?? null;
+  const file = activeTab?.file ?? null;
+  const currentText = activeTab?.draft ?? file?.content ?? "";
+  const reading = useReading({ viewerRef, abs: activeTab?.abs ?? "", root: folderOpen ? rootDir : "",
+    content: currentText, mode: file?.kind === "markdown" ? mode : "source", ready: !!file, openAbs });
+  const renameVisit = reading.rename;
+
   const openRelative = useCallback((rel: string) => {
     const root = rootDirRef.current;
     if (!rel || !root) return;
@@ -422,6 +438,7 @@ export function App() {
     if (!root) return;
     const fromAbs = joinFilePath(root, fromRel);
     const toAbs = joinFilePath(root, toRel);
+    renameVisit(fromAbs, toAbs);
     const fromKey = pathKey(fromAbs);
     const fromPrefix = `${fromKey}/`;
     const remap = new Map<string, string>();
@@ -451,7 +468,7 @@ export function App() {
       const tab = nextTabs.find((item) => item.key === newKey);
       if (tab) void loadTab(newKey, tab.abs, { silent: true });
     }
-  }, [commitTabs, loadTab, setActiveKey]);
+  }, [commitTabs, loadTab, renameVisit, setActiveKey]);
 
   const commitTreeEdit = useCallback(async (): Promise<void> => {
     const edit = treeEditRef.current;
@@ -608,6 +625,7 @@ export function App() {
     folderOpenRef.current = false;
     treeRequest.current++;
     setFolderOpenState(false);
+    setPanel("files");
     setTree([]);
     setTreeLoading(false);
     setTreeError(null);
@@ -740,16 +758,25 @@ export function App() {
     };
   }, [loadTree, loadTab, isDesktop, refreshFolder]);
 
-  // Switching documents starts at the top; a live refresh of the same document keeps the place.
-  useLayoutEffect(() => {
-    viewerRef.current?.scrollTo({ top: 0, left: 0 });
-  }, [activeKey]);
-
-  const activeTab = tabs.find((tab) => tab.key === activeKey) ?? null;
-  const file = activeTab?.file ?? null;
+  useEffect(() => {
+    function navigate(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || settingsOpen || deleteTarget || recovery || treeEdit
+        || document.querySelector('[role="dialog"]')) return;
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "f" && folderOpen) {
+        event.preventDefault();
+        setSidebarOpen(true);
+        setPanel("search");
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".md-body-search input")?.focus());
+      } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+        event.preventDefault();
+        if (event.key === "ArrowLeft") reading.back(); else reading.forward();
+      }
+    }
+    window.addEventListener("keydown", navigate);
+    return () => window.removeEventListener("keydown", navigate);
+  }, [reading, folderOpen, settingsOpen, deleteTarget, recovery, treeEdit]);
 
   const editable = !!file && (file.kind === "markdown" || file.kind === "text") && file.content != null;
-  const currentText = activeTab?.draft ?? file?.content ?? "";
   const lineCount = file && file.content != null && (file.kind === "markdown" || file.kind === "text")
     ? currentText.split("\n").length
     : null;
@@ -827,13 +854,16 @@ export function App() {
   function discardAndReload(tab: OpenTab) {
     const disk = tab.conflict?.disk;
     if (!disk) { closeTab(tab.key); return; }
-    updateTab(tab.key, item => ({ ...item, draft: null, conflict: undefined, file: disk }));
+    updateTab(tab.key, item => ({ ...item, draft: null, assets: undefined, conflict: undefined, file: disk }));
     void loadTab(tab.key, tab.abs, { silent: true });
   }
 
   async function saveCopy(tab: OpenTab, name: string) {
     const root = rootDirRef.current;
+    const payload = await assetPayload(tab.draft ?? "", tab.assets);
+    if (payload.assets && (root !== tab.root || !folderOpenRef.current)) throw new Error(label(locale, "md.assetFolder"));
     const result = await fileRequest<{ path: string }>("/api/save-as", {
+      ...payload,
       root, path: tab.abs, name: name.includes(".") ? name : `${name}.${tab.file?.kind === "text" ? "txt" : "md"}`, content: tab.draft,
     });
     if (root !== rootDirRef.current) return;
@@ -955,6 +985,24 @@ export function App() {
             </svg>
           </button>
         </div>
+        <nav className="md-panel-tabs">
+          {(["files", "search", "outline"] as const).map(item => {
+            const title = label(locale, item === "files" ? "md.files" : item === "search" ? "md.searchBody" : "md.outline");
+            return <button key={item} type="button" aria-pressed={item === panel}
+              title={item === "search" ? `${title} (Ctrl+Shift+F)` : title}
+              disabled={item === "search" ? !folderOpen : item === "outline" && file?.kind !== "markdown"}
+              onClick={() => setPanel(item)}>{item === "search" ? label(locale, "md.fullText") : title}</button>;
+          })}
+        </nav>
+        {panel === "search" && folderOpen ? (
+          <SearchPanel root={rootDir} locale={locale} revision={revision} onClose={() => setPanel("files")}
+            onSelect={(path, line, query) => {
+              if (rootDirRef.current === rootDir) reading.jump(joinFilePath(rootDir, path), line, query);
+            }} />
+        ) : panel === "outline" ? (
+          <Outline locale={locale} headings={reading.headings} onClose={() => setPanel("files")}
+            onSelect={line => reading.jump(activeTab?.abs ?? "", line)} />
+        ) : <>
         <div className="md-search">
           <input
             type="search"
@@ -1050,6 +1098,7 @@ export function App() {
             </section>
           )}
         </div>
+        </>}
       </aside>
 
       <main className="md-main">
@@ -1067,6 +1116,17 @@ export function App() {
               <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>
+          {(["back", "forward"] as const).map(direction => {
+            const back = direction === "back";
+            const title = label(locale, `md.${direction}`);
+            return <button key={direction} type="button" className="md-icon-btn" aria-label={title}
+              title={`${title} (Alt+${back ? "←" : "→"})`} disabled={back ? !reading.canBack : !reading.canForward}
+              onClick={reading[direction]}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={back ? "M20 12H4m7-7-7 7 7 7" : "M4 12h16m-7-7 7 7-7 7"} />
+              </svg>
+            </button>;
+          })}
           <div className="md-topbar-path">
             {file ? (
               <>
@@ -1131,20 +1191,25 @@ export function App() {
             onReload={() => discardAndReload(activeTab)} onSaveAs={name => saveCopy(activeTab, name)} />
         )}
 
-        <div className="md-viewer chat-content" ref={viewerRef}>
+        <div className="md-viewer chat-content" ref={viewerRef}
+          onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+          onDrop={event => { if (event.dataTransfer.files.length) event.preventDefault(); }}>
           {activeTab ? (
             file ? (
               <Viewer
+                key={activeTab.id}
+                documentId={activeTab.id}
+                assets={activeTab.assets}
+                allowAssets={!!activeRelPath && (activeTab.root === rootDir || !activeTab.assets?.length)}
+                onAssetError={key => setSaveNotice(label(locale, key))}
                 file={file}
                 mode={file.kind === "markdown" ? mode : "source"}
                 content={currentText}
                 editable={editable}
                 rootDir={activeRootDir}
                 onOpenFile={openAbsolute}
-                onChange={(value) => {
-                  const key = activeKeyRef.current;
-                  if (!key) return;
-                  updateTab(key, tab => editTab(tab, value));
+                onChange={(value, assets) => {
+                  updateTab(activeTab.key, tab => tab.id !== activeTab.id ? tab : editTab(assets ? { ...tab, assets, root: rootDir } : tab, value));
                   setSaveNotice(null);
                 }}
                 locale={locale}
