@@ -1,10 +1,10 @@
-# M0 / M1 回归与验收
+# M0 / M1 / M2 回归与验收
 
-基线为 `v0.0.2`，M1 功能在开发工作树中验证。以下测试不用真实知识库，也不应使用私人剪贴板内容。Windows 项目未实测的地方留空，不用 Linux 数值代替。
+基线为 `v0.0.2`，M1、M2 功能在开发工作树中验证。以下测试不用真实知识库，也不应使用私人剪贴板内容。Windows 项目未实测的地方留空，不用 Linux 数值代替。
 
 ## 自动回归
 
-按[构建要求](BUILD.md)安装 Node.js ≥ 22.19。项目根目录执行：
+按[构建要求](BUILD.md)安装 Node.js ≥ 22.19、Rust ≥ 1.90 和 Cargo。项目根目录执行：
 
 ```sh
 npm ci
@@ -12,13 +12,23 @@ npx tsc --noEmit
 npm run build
 npm test
 PI_MD_TEST_BACKEND=rust npm run test:api
+cargo test --manifest-path server-core/Cargo.toml --locked
 ```
 
-`npm test` 依次跑 `test:paste` 和 `test:api`（默认 Node）。Rust 测试需要 Cargo；PowerShell 用 `$env:PI_MD_TEST_BACKEND='rust'` 后运行 `npm run test:api`，完成后 `Remove-Item Env:PI_MD_TEST_BACKEND`。两端复用同一批临时目录用例。具体请求、错误码和宿主差异见[文件服务回归](../tests/api/README.md)。
+`npm test` 依次跑 `test:paste`、`test:documents` 和 `test:api`（默认浏览器宿主）。PowerShell 用 `$env:PI_MD_TEST_BACKEND='rust'` 后运行 `npm run test:api`，完成后 `Remove-Item Env:PI_MD_TEST_BACKEND`。两端复用同一批临时目录用例。具体请求、错误码和宿主差异见[文件服务回归](../tests/api/README.md)。
 
-Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。前端类型检查和生产构建通过；[粘贴单测](../tests/markdown-paste.test.mjs) 10 通过；文件服务 Node 和 Rust 各 12 通过、1 TODO，均无失败。Rust 运行的是桌面端实际 `server.rs`，不包含 Tauri 窗口。
+Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs) 10 项、[文档和模拟 IndexedDB](../tests/documents.test.mjs) 4 项、浏览器和模拟桌面宿主各 17 项、Rust CLI 2 项全部通过。`node server.mjs` 回环启动、静态 HTML/JS 和示例目录读取通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
 
-**已复现的 M2 风险**：两端均允许旧草稿覆盖外部修改。测试刻意用临时文件模拟该情形并标记 TODO；这不是冲突保护已通过。修复前不要让 AI 与编辑器同时改同一篇笔记。
+原有覆盖风险不再作为 TODO：读取 A，草稿 B，外部程序写 C，即使相同大小与时间戳且没有 SSE，写入仍返回 409，磁盘保留 C。没有版本的旧保存请求返回 428。该检查不能阻止外部进程在最后一次核验和替换之间写入。
+
+## M2 · Windows 桌面验收（待测）
+
+使用临时库和单独的同卷 `PI_MD_DATA_DIR`，不要以真实资料做异常退出测试。启动前确认没有旧实例。
+
+1. 在分栏编辑 B，用另一编辑器写入 C。确认冲突条可查看磁盘内容、复制、同级另存 B，C 未被改写。再测试外部删除、切换根目录、文件夹改名和保存中继续输入。
+2. 输入草稿后等备份落地，模拟异常退出测试实例。重新打开同一库，在顶栏恢复中心找回；明确舍弃后重启，不应再次出现。测试同名文件、草稿为空字符串和两个库的隔离。
+3. 连续手动保存两次，恢复旧版本到新名字。删除含图片的目录，重建同名目录后恢复，确认提示改名且两份内容均保留。
+4. 验证只读、文件占用、目录联接、跨卷回收和备份区不可写。失败不得破坏原文；拒绝跨卷移动后可改用同卷的私有数据目录。
 
 ## 阅读样例与无桌面基线
 

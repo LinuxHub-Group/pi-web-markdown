@@ -6,29 +6,52 @@
 
 | 用途 | 依赖 |
 | --- | --- |
-| 浏览器版 / 前端构建 | Node.js ≥ 22.19、npm |
-| 桌面版构建（免安装版与安装版） | 上述 Node.js，另需 Rust ≥ 1.90（MSVC 工具链） |
+| 前端构建 | Node.js ≥ 22.19、npm |
+| 浏览器版 / API 回归 | 上述前端工具，另需 Rust ≥ 1.90 和 Cargo；不需要 Tauri 或 WebView |
+| 桌面版构建（免安装版与安装版） | 上述工具，Rust 使用 Windows MSVC 工具链 |
 | 安装版打包（NSIS） | Tauri CLI 首次打包时会自动下载 NSIS 工具，无需手工安装 |
-| 构建平台 | Windows 10 / 11 x64 |
+| 桌面构建平台 | Windows 10 / 11 x64 |
 
-构建产物均写入 `src-tauri/target/`，已在 `.gitignore` 中忽略，不要提交。
+前端产物写入 `dist/`；浏览器服务和桌面构建默认分别写入 `server-core/target/` 和 `src-tauri/target/`。这些目录已忽略，不要提交。共享 Rust 服务使用 `server-core/Cargo.lock`；桌面版将它作为路径依赖，使用 `src-tauri/Cargo.lock`。修改依赖时同步更新、检查两份锁文件。
 
 ## 浏览器版
 
 ```bash
-npm install
+npm ci
 npm run build
-node server.mjs path/to/notes
+node server.mjs sample-notes
 ```
 
-浏览器会自动打开 `http://127.0.0.1:30142`。仓库里的 `sample-notes/` 是一份示例文档，可以直接运行 `node server.mjs sample-notes` 查看效果。也可以用 `pi-md.cmd path/to/notes` 启动。
+`node server.mjs`、`npm start --` 和 Windows 的 `pi-md.cmd` 都是启动入口，可把 `sample-notes` 换成笔记目录。启动器用 `cargo build --locked` 检查并构建 `pi-md-server`，然后启动它，默认自动打开 `http://127.0.0.1:30142`。首次运行可能需要下载依赖。浏览器服务运行时从仓库的 `dist/` 读取界面，改前端后重新执行 `npm run build`。文件处理、HTTP 和 SSE 均由与桌面版相同的 Rust 库提供。
+
+也可以在仓库根目录直接运行独立服务（不自动打开浏览器）：
+
+```bash
+cargo run --locked --manifest-path server-core/Cargo.toml -- sample-notes --port 0 --no-open
+```
+
+用终端中 `[pi-md] open` 后的实际地址访问，`Ctrl+C` 停止。`node server.mjs --help` 查看参数；命令行优先于对应环境变量，目录相对启动时的工作目录解析。
 
 | 参数 / 环境变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | 位置参数 `folder` 或 `PI_MD_ROOT` | 要阅读的根目录 | 当前目录 |
-| `-p, --port <port>` 或 `PI_MD_PORT` | 端口；被占用时自动顺延 | `30142` |
-| `-H, --hostname <host>` 或 `PI_MD_HOSTNAME` | 绑定地址 | `127.0.0.1` |
+| `-p, --port <port>` 或 `PI_MD_PORT` | `0` 由系统分配端口；指定端口被占用时最多顺延 20 次 | `30142` |
+| `-H, --hostname <host>` 或 `PI_MD_HOSTNAME` | 仅限回环地址，如 `127.0.0.1`、`localhost`、`::1`；不接受 `0.0.0.0` | `127.0.0.1` |
 | `--no-open` 或 `PI_MD_NO_OPEN=1` | 不自动打开浏览器 | — |
+| `PI_MD_CONTROL_TOKEN` | 可选的浏览器服务换根令牌；未设置或为空时禁止 HTTP 换根 | — |
+
+只为受信任的本机控制程序设置随机令牌。浏览器服务的 `POST /api/root` 接受 JSON `{"root":"目录"}`，要求 `x-pi-md-token` 与令牌一致；切换后只授权新根，断开旧 SSE。桌面版没有该路由，由宿主切换目录并为独立打开的文件授权。令牌不是其他 API 的身份验证机制，勿将服务暴露到网络。
+
+### 验证与迁移对照
+
+先构建前端，再运行 `npm run test:api`（默认 `node`，即浏览器宿主）和 `PI_MD_TEST_BACKEND=rust npm run test:api`（模拟桌面宿主）。两种模式都直接运行共享 crate 的构建产物，不启动浏览器或桌面窗口。每轮只构建一次，默认使用并清理系统临时目录；指定 `CARGO_TARGET_DIR` 可跨轮复用，测试不会删除这个缓存。每例在临时目录设置独立的 `PI_MD_DATA_DIR`。
+
+```bash
+cargo test --locked --manifest-path server-core/Cargo.toml
+cargo metadata --locked --manifest-path src-tauri/Cargo.toml --format-version 1
+```
+
+旧 Node 服务只作迁移对照，当前入口不提供绕过新保存检查的回退模式。可用 `git show 2d75df0:server.mjs` 查看原实现。如需重现旧行为，在独立检出（`git worktree add --detach ../pi-md-baseline 2d75df0`）中执行 `npm ci`、`npm run build` 和 `node server.mjs sample-notes --no-open`。旧版会无条件写入，**仅使用临时样例，不要指向真实笔记**。
 
 ## 桌面版（Windows）
 
@@ -102,6 +125,6 @@ npm run pack:installer
 ## 发布前检查清单
 
 - 仓库中不出现本机用户名、个人目录或绝对路径；提交作者使用中性身份。
-- 没有把 `dist/`、`node_modules/`、`src-tauri/target/`、`src-tauri/resources/`、`src-tauri/gen/`、`release/` 或 exe 纳入提交。
+- 没有把 `dist/`、`node_modules/`、`server-core/target/`、`src-tauri/target/`、`src-tauri/resources/`、`src-tauri/gen/`、`release/` 或 exe 纳入提交。
 - `README.md` 的截图来自示例文档，不含个人信息。
 - 版本号与标签一致，`git status` 干净。

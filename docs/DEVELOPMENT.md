@@ -1,12 +1,12 @@
 # 开发约定
 
-本文记录当前实现和必须保持的交互。开发新功能前先看[架构决策](ARCHITECTURE.md)和[开发计划](ROADMAP.md)。在 Rust 共享服务完成替换之前，不要只修改一端的公共 API；新增功能按里程碑验收后再更新当前约定。
+本文记录当前实现和必须保持的交互。开发新功能前先看[架构决策](ARCHITECTURE.md)和[开发计划](ROADMAP.md)。两种宿主共用 Rust 路由和文件核心；修改公共 API 后要分别验证两种宿主。
 
 ## 项目结构
 
-- `server.mjs`：浏览器版的本地服务（静态资源、文件读写、SSE 文件监听）。
+- `server-core/`：两端共用的 Rust crate。`src/lib.rs` 提供 HTTP、SSE 与目录授权；`src/recovery.rs` 负责条件写入、归档和恢复。浏览器入口 `src/main.rs` 运行时读取 `dist/`，`server.mjs` 只负责构建启动。
 - `src/`：前端（Vite + React 19 + TypeScript）。`App.tsx` 管理侧栏、顶栏与阅读/编辑区；`components/` 放 Markdown 渲染与文件面板；`lib/` 放渲染管线、文件链接、i18n（来自 pi-web）；`styles/` 放主题与排版样式。
-- `src-tauri/`：Tauri 2 外壳与内嵌 Rust 服务（`src/server.rs` 提供同样的文件服务，`src-tauri/frontend/` 只是初始占位页，实际界面构建时嵌入）。
+- `src-tauri/`：Tauri 2 外壳与静态资源嵌入；`src-tauri/frontend/` 只是初始占位页。
 - `scripts/`：桌面构建与资源暂存脚本。
 - `docs/`：构建指南、开发约定、架构决策、开发计划与 README 截图。
 - `.github/workflows/release.yml`：手动构建与发布。
@@ -36,14 +36,22 @@
 - 关闭文件夹不在行尾放 `x`，而是放在根目录行的右键菜单里（与关闭文件区分开）；根目录行只保留折叠按钮与名称。
 - 提示显示期间若文件经其他方式变回未修改状态（如保存），提示自动撤掉，不残留到下一次编辑。
 
+### 开发版：冲突与恢复
+
+- `src/lib/file-api.ts` 统一 JSON 请求，`src/hooks/useDocuments.ts` 协调每个打开实例的读写和草稿持久化，`src/lib/documents.ts` 管理文档状态。基线来自读取时原始字节的 SHA-256，不用 `mtime` 判定相同。SSE 只能提示刷新，不能授权覆盖。写入前先归档旧字节，同目录临时文件刷盘，替换前复核原内容和权限；同一服务内串行处理写操作。外部程序仍可能在最后一次检查与替换之间写入，这不是跨进程事务。
+- `src/lib/drafts.ts` 将独立恢复副本异步写入当前来源的 IndexedDB，按库和打开实例隔离。最近 30 天、同一来源总计 64 MiB 正文，超限拒绝新备份并提示，不挤掉近期副本。保存、明确舍弃或确认删除对应标签后清除。只保证已完成事务的副本；更换端口、浏览器配置或清除站点数据会影响找回。库外独立文件需打开其父目录找回。
+- 历史版本和回收站保存在 `PI_MD_DATA_DIR/recovery-v1/`，按库隔离。未设置时，基础目录为 Windows `%LOCALAPPDATA%\\local.pi.webmarkdown` 或 Linux `$XDG_DATA_HOME/local.pi.webmarkdown`（缺省 `~/.local/share/local.pi.webmarkdown`）。自定义时用**库外绝对路径**，不要选库本身、子目录或任何祖先包含恢复区的宽泛根目录。副本为明文，请保护本机账户。
+- 每库历史版本在下一次保存时按 30 天、256 MiB、1,024 条上限从旧到新清理；回收站保留至人工维护，不自动清除，1 GiB 或 1,024 条满后拒绝新删除。只支持同卷移动；例如库在 D 盘且默认回收区在 C 盘时，启动前把 `PI_MD_DATA_DIR` 指向 D 盘库外的私有目录。修改目录不会迁移旧记录。无法归档时拒绝覆盖或删除，不回退到永久删除。
+- 恢复为同级新副本，保留原归档；同名时要求改名。目录恢复中途失败可能留下不完整副本，不自动递归删除。目录联接或符号链接、外部占用、只读或权限不足可导致操作失败。请单独保留完整备份。
+
 ### 文件树右键菜单与行内编辑
 
 - 右键条目弹出菜单：根目录行是「新建文件 / 新建文件夹 / 关闭文件夹」；子文件夹行是「新建文件 / 新建文件夹 / 重命名 / 删除」；文件行是「重命名 / 删除」；文件夹区域的空白处是「新建文件 / 新建文件夹」。
 - 新建和重命名都使用与删除确认同风格的模态弹窗（`EntryDialog`：标题、所在位置、输入框、错误提示、取消/确认按钮），`Enter` 提交、`Esc` 或点击遮罩取消；出错时保留弹窗与输入并在输入框下方就地显示原因，不自动重试；空名称提交提示「名称无效」。
 - 新建文件会创建空文件并直接打开；新建文件夹会展开新目录。重命名只改名字，不移动位置，也不写文件内容；未保存草稿、`M` 标记、激活标签与展开状态都要跟着新路径更新，被重命名目录下的所有打开标签（含独立打开的）同步改路径。
 - 删除前弹出确认框，默认焦点在「取消」上；若被删条目（含目录子项）下有未保存的打开文件，额外提示这些改动会一并丢弃。删除成功后关闭受影响的标签、清掉对应的展开状态与 `pi-md:last-file`，再刷新目录树；失败时在弹窗内就地显示原因，不关闭弹窗。
-- 接口为 `POST /api/mkdir`、`POST /api/create`、`POST /api/rename`、`POST /api/delete`（`server.mjs` 与 `server.rs` 保持一致），只接受 JSON 请求体，且**只允许在当前根目录内操作**，不能使用独立文件的允许目录去做写操作。错误响应带 `code`（`exists`、`invalid_name`、`invalid_parent`、`invalid_path`、`forbidden`、`not_found`、`failed`），前端按 code 映射本地化文案。
-- 删除可作用于文件或整个文件夹（递归删除其中内容），根目录不可删除。
+- 接口为 `POST /api/mkdir`、`POST /api/create`、`POST /api/rename`、`POST /api/delete`（共享 Rust 路由），只接受 JSON 请求体，且**只允许在当前根目录内操作**，不能使用独立文件的允许目录去做写操作。错误响应带 `code`（`exists`、`invalid_name`、`invalid_parent`、`invalid_path`、`forbidden`、`not_found`、`failed`），前端按 code 映射本地化文案。
+- 删除将文件或整个文件夹移入回收站，根目录不可删除。
 - 名称校验：拒绝空名、`.`/`..`、以 `.` 或空格开头、以点或空格结尾、控制字符与 `<>:"|?*\/`、Windows 保留设备名（`CON`、`NUL`、`COM1`…`LPT9` 等）；仅大小写不同的重命名允许，不能覆盖已存在的同名条目；根目录不可重命名。
 - 新建时会清空筛选框；上下文菜单在点击外部、按 `Esc`、滚动、缩放或窗口失焦时关闭。
 
@@ -59,7 +67,7 @@
 
 ## 构建与产物
 
-- 以下目录/文件由构建生成，已在 `.gitignore` 中忽略，不要提交：`node_modules/`、`dist/`、`src-tauri/target/`、`src-tauri/resources/`、`src-tauri/gen/`、`release/`。
+- 以下目录/文件由构建生成，已在 `.gitignore` 中忽略，不要提交：`node_modules/`、`dist/`、`server-core/target/`、`src-tauri/target/`、`src-tauri/resources/`、`src-tauri/gen/`、`release/`。
 - 免安装版构建：`npm run pack:desktop`，产物留在 `src-tauri/target/release/pi-web-markdown.exe`，不要再把产物复制到 `release/`。
 - 安装版构建：`npm run pack:installer`，产物在 `src-tauri/target/release/bundle/nsis/`。
 - `scripts/build-tauri.mjs` 通过 `--remap-path-prefix` 清理二进制中的构建机路径；改脚本时保留这一行为，并确保安装版与免安装版复用同一套 rustflags。
