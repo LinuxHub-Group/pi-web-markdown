@@ -2,17 +2,17 @@
 //!
 //! The shell owns the window, folder pickers (triggered from the sidebar's
 //! filter dropdown), single-instance handling and a small config file. The reader UI
-//! and file API are served in-process by the embedded Rust web server (`server.rs`)
+//! and file API are served in-process by the shared Rust server (`pi-md-server`)
 //! on a stable loopback port, so settings in localStorage survive folder switches
 //! and restarts, and no external Node runtime is needed.
-
-mod server;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use include_dir::{include_dir, Dir};
+use pi_md_server as server;
 use serde::{Deserialize, Serialize};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, DragDropEvent, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -185,6 +185,12 @@ fn demo_root(app: &AppHandle) -> PathBuf {
 
 // ---------- embedded web server ----------
 
+static DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources/dist");
+
+fn embedded_asset(rel: &str) -> Option<&'static [u8]> {
+    DIST.get_file(rel).map(|file| file.contents())
+}
+
 fn ensure_server(state: &Arc<AppState>, root: &Path) -> Result<u16, String> {
     let mut guard = state.server.lock().unwrap();
     if let Some(existing) = guard.as_ref() {
@@ -192,7 +198,7 @@ fn ensure_server(state: &Arc<AppState>, root: &Path) -> Result<u16, String> {
         return Ok(*state.port.lock().unwrap());
     }
     let cfg = read_config(&state.config_path);
-    let (port, embedded) = server::start(root.to_path_buf(), cfg.desktop_port)?;
+    let (port, embedded) = server::start(root.to_path_buf(), cfg.desktop_port, embedded_asset)?;
     *state.port.lock().unwrap() = port;
     *guard = Some(embedded);
     if cfg.desktop_port != Some(port) {

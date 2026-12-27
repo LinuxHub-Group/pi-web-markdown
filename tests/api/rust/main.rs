@@ -1,5 +1,5 @@
-// The test runner stages the unmodified desktop server.rs next to this file.
-mod server;
+// Test the actual desktop startup path with a minimal embedded UI.
+use pi_md_server as server;
 
 use std::io::{self, BufRead};
 use std::path::PathBuf;
@@ -9,7 +9,10 @@ fn main() {
     let root = args.next().unwrap();
     let standalone = args.next().unwrap();
     let next = args.next().unwrap();
-    let (port, state) = server::start(root, None).unwrap();
+    let (port, state) = server::start(root, Some(0), |path| {
+        (path == "index.html").then_some(include_bytes!("../../../index.html").as_slice())
+    })
+    .unwrap();
     state.allow_dir(&standalone);
     println!("[pi-md] open http://127.0.0.1:{port}");
 
@@ -17,5 +20,6 @@ fn main() {
     for line in io::stdin().lock().lines() {
         assert_eq!(line.unwrap(), "switch");
         state.set_root(&next).unwrap();
+        println!("[pi-md] switched");
     }
 }

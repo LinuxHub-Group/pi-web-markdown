@@ -1,8 +1,6 @@
-//! Embedded local web server for the Tauri desktop app.
-//!
-//! Replaces the bundled `node.exe` + `server.mjs` sidecar: serves the built UI
-//! and the same file API (`/api/info`, `/api/tree`, `/api/file`, `/api/files/...`,
-//! `/api/watch`) directly from the app process on a loopback port.
+//! Local file service and HTTP/SSE routes shared by the browser and desktop hosts.
+
+mod recovery;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -13,7 +11,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -21,7 +19,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
-use include_dir::{include_dir, Dir};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
@@ -30,8 +27,11 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::broadcast;
 use tokio_util::io::ReaderStream;
 
-/// Built UI, embedded at compile time so the executable is self-contained.
-static DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources/dist");
+/// Only the desktop host embeds resources and can grant extra folders.
+enum Host {
+    Desktop(fn(&str) -> Option<&'static [u8]>),
+    Browser { dist: PathBuf, control_token: Option<String> },
+}
 
 const DEFAULT_PORT: u16 = 46753;
 const PORT_SCAN_RANGE: u16 = 40;
@@ -479,26 +479,29 @@ struct WatchHandle {
 }
 
 pub struct ServerState {
+    // Serialize root switches and mutations, including both revision checks.
+    mutation: Mutex<()>,
+    host: Host,
     root: RwLock<PathBuf>,
-    /// Folders the session may read and write: the active root plus the parent
-    /// folder of every file opened on its own. Only grows for the lifetime of
-    /// the process; the desktop shell adds entries through `allow_dir`.
+    /// Desktop session grants (previous roots and independently opened folders).
     allowed: RwLock<Vec<PathBuf>>,
     events: broadcast::Sender<WatchMsg>,
     watch: Mutex<Option<WatchHandle>>,
 }
 
 impl ServerState {
-    fn new(root: PathBuf) -> Arc<Self> {
+    fn new(root: PathBuf, host: Host) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
-        let allowed = vec![root.clone()];
         let state = Arc::new(ServerState {
-            root: RwLock::new(root),
-            allowed: RwLock::new(allowed),
+            mutation: Mutex::new(()),
+            host,
+            root: RwLock::new(root.clone()),
+            allowed: RwLock::new(Vec::new()),
             events,
             watch: Mutex::new(None),
         });
-        state.start_watching();
+        state.allow_dir(&root);
+        *state.watch.lock().unwrap() = Some(state.start_watching());
         state
     }
 
@@ -507,13 +510,19 @@ impl ServerState {
     }
 
     fn allowed_roots(&self) -> Vec<PathBuf> {
-        self.allowed.read().unwrap().clone()
+        match self.host {
+            Host::Browser { .. } => vec![self.root()],
+            Host::Desktop(_) => self.allowed.read().unwrap().clone(),
+        }
     }
 
     /// Permit access to files under `dir` (the folder of a file opened on its
     /// own). Kept for the rest of the session so open tabs stay reachable
     /// after the active root changes.
     pub fn allow_dir(&self, dir: &Path) {
+        if !matches!(self.host, Host::Desktop(_)) {
+            return;
+        }
         let real = canonical_clean(dir);
         if !real.is_dir() {
             return;
@@ -525,30 +534,24 @@ impl ServerState {
     }
 
     pub fn set_root(&self, next: &Path) -> Result<(), String> {
-        if !next.is_dir() {
-            return Err(format!("Folder not found: {}", next.display()));
-        }
-        let real = canonical_clean(next);
-        let changed = real != self.root();
-        if changed {
-            self.stop_watching();
-            *self.root.write().unwrap() = real.clone();
+        let _guard = self.mutation.lock().unwrap();
+        let real = canonical_folder(next)?;
+        // Serialize switches, including the watcher handoff and SSE reset.
+        let mut watch = self.watch.lock().unwrap();
+        if real != self.root() {
+            if let Some(handle) = watch.take() {
+                handle.stop.store(true, AtomicOrdering::SeqCst);
+            }
             self.allow_dir(&real);
-            self.start_watching();
+            *self.root.write().unwrap() = real;
+            *watch = Some(self.start_watching());
             // Old SSE streams belong to the previous folder; closing them makes EventSource reconnect.
             let _ = self.events.send(WatchMsg::Reset);
         }
         Ok(())
     }
 
-    fn stop_watching(&self) {
-        if let Some(handle) = self.watch.lock().unwrap().take() {
-            handle.stop.store(true, AtomicOrdering::SeqCst);
-            drop(handle._watcher);
-        }
-    }
-
-    fn start_watching(&self) {
+    fn start_watching(&self) -> WatchHandle {
         let root = self.root();
         let events = self.events.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -610,10 +613,10 @@ impl ServerState {
         let debounce_stop = stop.clone();
         std::thread::spawn(move || debounce_loop(rx, debounce_events, debounce_stop));
 
-        *self.watch.lock().unwrap() = Some(WatchHandle {
+        WatchHandle {
             _watcher: notify_watcher,
             stop,
-        });
+        }
     }
 }
 
@@ -729,6 +732,31 @@ fn info_payload(state: &ServerState) -> Value {
 }
 
 async fn api_info(State(state): State<Arc<ServerState>>) -> Response {
+    json_response(StatusCode::OK, info_payload(&state))
+}
+
+async fn api_root(
+    State(state): State<Arc<ServerState>>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method != Method::POST {
+        return json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let Host::Browser { control_token: Some(token), .. } = &state.host else {
+        return json_error(StatusCode::FORBIDDEN, "Forbidden");
+    };
+    if headers.get("x-pi-md-token").map(HeaderValue::as_bytes) != Some(token.as_bytes()) {
+        return json_error(StatusCode::FORBIDDEN, "Forbidden");
+    }
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid JSON");
+    };
+    let next = payload.get("root").and_then(Value::as_str).unwrap_or("");
+    if state.set_root(Path::new(next)).is_err() {
+        return json_error(StatusCode::BAD_REQUEST, "Folder not found");
+    }
     json_response(StatusCode::OK, info_payload(&state))
 }
 
@@ -848,6 +876,7 @@ async fn api_read_file(
             "kind".to_string(),
             Value::String(if is_markdown_ext(&ext) { "markdown" } else { "text" }.to_string()),
         );
+        map.insert("version".to_string(), Value::String(recovery::version(&buf)));
         map.insert(
             "content".to_string(),
             Value::String(String::from_utf8_lossy(&buf).into_owned()),
@@ -856,23 +885,11 @@ async fn api_read_file(
     json_response(StatusCode::OK, payload)
 }
 
-async fn api_write_file(
-    State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !content_type.starts_with("application/json") {
-        return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json");
-    }
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON"),
-    };
+fn version_conflict() -> Response {
+    api_error(StatusCode::CONFLICT, "conflict", "The file was changed or removed")
+}
+
+fn api_write_file(state: &ServerState, payload: &Value) -> Response {
     let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
     let content = match payload.get("content").and_then(Value::as_str) {
         Some(text) => text,
@@ -883,20 +900,16 @@ async fn api_write_file(
     }
     let root = state.root();
     let allowed = state.allowed_roots();
+    let version = payload.get("version").and_then(Value::as_str).filter(|v| !v.is_empty());
     let real = match canonical_inside(&allowed, &root, rel) {
         Ok(real) => real,
-        Err(message) => {
-            let status = if message == "Forbidden" {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            return json_error(status, message);
-        }
+        Err("Forbidden") => return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"),
+        Err(_) if version.is_some() => return version_conflict(),
+        Err(_) => return json_error(StatusCode::NOT_FOUND, "Not found"),
     };
     let meta = match stdfs::metadata(&real) {
         Ok(meta) => meta,
-        Err(_) => return json_error(StatusCode::NOT_FOUND, "Not found"),
+        Err(_) => return version_conflict(),
     };
     if !meta.is_file() {
         return json_error(StatusCode::BAD_REQUEST, "Not a file");
@@ -911,18 +924,18 @@ async fn api_write_file(
     if content.len() > MAX_TEXT_BYTES {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save");
     }
-    if let Err(err) = tokio::fs::write(&real, content.as_bytes()).await {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    let Some(expected) = version else {
+        return api_error(StatusCode::PRECONDITION_REQUIRED, "version_required", "Reopen the file before saving");
+    };
+    let scope = if path_inside(&root, &real) { &root } else { real.parent().unwrap_or(&root) };
+    match recovery::save(scope, &real, expected, content.as_bytes()) {
+        Ok(version) => json_response(StatusCode::OK, json!({
+            "ok": true, "version": version, "size": content.len(),
+            "mtime": stdfs::metadata(&real).as_ref().ok().map(mtime_ms),
+        })),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => version_conflict(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
     }
-    let next = stdfs::metadata(&real).ok();
-    json_response(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "size": next.as_ref().map(|m| m.len()),
-            "mtime": next.as_ref().map(mtime_ms),
-        }),
-    )
 }
 
 // ---------- handlers: create / rename inside the root ----------
@@ -1011,11 +1024,7 @@ fn resolve_existing_dir(root: &Path, input: &str) -> Result<PathBuf, Response> {
     Ok(real)
 }
 
-async fn create_entry(state: Arc<ServerState>, headers: HeaderMap, body: axum::body::Bytes, as_dir: bool) -> Response {
-    let payload = match parse_json_body(&headers, &body) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
+fn create_entry(state: &ServerState, payload: &Value, as_dir: bool) -> Response {
     let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
     if rel.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "invalid_name", "path is required");
@@ -1058,14 +1067,6 @@ async fn create_entry(state: Arc<ServerState>, headers: HeaderMap, body: axum::b
     )
 }
 
-async fn api_mkdir(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    create_entry(state, headers, body, true).await
-}
-
-async fn api_create_file(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    create_entry(state, headers, body, false).await
-}
-
 fn same_entry(a: &Path, b: &Path) -> bool {
     let a = to_posix(a);
     let b = to_posix(b);
@@ -1076,11 +1077,7 @@ fn same_entry(a: &Path, b: &Path) -> bool {
     }
 }
 
-async fn api_rename(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    let payload = match parse_json_body(&headers, &body) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
+fn api_rename(state: &ServerState, payload: &Value) -> Response {
     let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
     let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
     if rel.is_empty() || name.is_empty() {
@@ -1129,11 +1126,7 @@ async fn api_rename(State(state): State<Arc<ServerState>>, headers: HeaderMap, b
     json_response(StatusCode::OK, json!({ "ok": true, "from": old_rel, "to": new_rel }))
 }
 
-async fn api_delete(State(state): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    let payload = match parse_json_body(&headers, &body) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
+fn api_delete(state: &ServerState, payload: &Value) -> Response {
     let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
     if rel.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "invalid_path", "path is required");
@@ -1161,18 +1154,107 @@ async fn api_delete(State(state): State<Arc<ServerState>>, headers: HeaderMap, b
         Err(_) => return api_error(StatusCode::NOT_FOUND, "not_found", "Not found"),
     };
     let is_dir = meta.is_dir();
-    let result = if is_dir {
-        stdfs::remove_dir_all(&real)
-    } else {
-        stdfs::remove_file(&real)
-    };
-    if let Err(err) = result {
+    if !same_entry(&candidate, &real) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Cannot trash through a link");
+    }
+    if let Err(err) = recovery::trash(&root, &real) {
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &err.to_string());
     }
     json_response(
         StatusCode::OK,
         json!({ "ok": true, "path": deleted_rel, "type": if is_dir { "dir" } else { "file" } }),
     )
+}
+
+// Blocking filesystem work (including fsync and directory archives) must not
+// occupy the HTTP runtime or run concurrently with a root switch.
+async fn serialized(state: Arc<ServerState>, op: impl FnOnce(&ServerState) -> Response + Send + 'static) -> Response {
+    tokio::task::spawn_blocking(move || {
+        let _guard = state.mutation.lock().unwrap();
+        op(&state)
+    }).await.unwrap_or_else(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "File operation failed"))
+}
+
+fn mutation(op: fn(&ServerState, &Value) -> Response) -> axum::routing::MethodRouter<Arc<ServerState>> {
+    post(move |State(state): State<Arc<ServerState>>, headers: HeaderMap, body: Bytes| async move {
+        let payload = match parse_json_body(&headers, &body) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        serialized(state, move |state| {
+            if let Some(root) = payload.get("root") {
+                if !root.as_str().is_some_and(|dir| same_entry(&state.root(), Path::new(dir))) {
+                    return api_error(StatusCode::CONFLICT, "root_changed", "Folder changed");
+                }
+            }
+            op(state, &payload)
+        }).await
+    })
+}
+
+fn recovery_result(result: std::io::Result<String>) -> Response {
+    use std::io::ErrorKind;
+    match result {
+        Ok(path) => json_response(StatusCode::OK, json!({ "ok": true, "path": path })),
+        Err(e) => match e.kind() {
+            ErrorKind::AlreadyExists => api_error(StatusCode::CONFLICT, "exists", "Already exists"),
+            ErrorKind::NotFound => api_error(StatusCode::NOT_FOUND, "not_found", "Not found"),
+            ErrorKind::PermissionDenied => api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"),
+            _ => api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
+        },
+    }
+}
+
+async fn api_recovery(State(state): State<Arc<ServerState>>) -> Response {
+    serialized(state, |state| {
+        let root = state.root();
+        match recovery::list(&root) {
+            Ok(entries) => json_response(StatusCode::OK, json!({ "root": root, "entries": entries })),
+            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
+        }
+    }).await
+}
+
+fn api_restore(state: &ServerState, payload: &Value) -> Response {
+    let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_id", "Missing record id");
+    };
+    let name = payload.get("name").and_then(Value::as_str);
+    if payload.get("name").is_some() && !name.is_some_and(is_valid_entry_name) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Invalid name");
+    }
+    recovery_result(recovery::restore(&state.root(), id, name))
+}
+
+fn api_save_as(state: &ServerState, payload: &Value) -> Response {
+    let root = state.root();
+    let path = payload.get("path").and_then(Value::as_str).unwrap_or_default();
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
+    let Some(content) = payload.get("content").and_then(Value::as_str) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_content", "Missing content");
+    };
+    if content.len() > MAX_TEXT_BYTES {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save");
+    }
+    let ext = ext_of_name(name);
+    if !is_valid_entry_name(name) || (!is_markdown_ext(&ext) && ext != "txt") {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Expected Markdown or .txt");
+    }
+    // The original file may already be gone. Only resolve its existing parent,
+    // never grant folder writes based on an independent desktop file permit.
+    let Some(source) = resolve_candidate(&root, path) else {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
+    };
+    let Some(parent) = source.parent() else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_parent", "Missing parent");
+    };
+    let parent = match resolve_existing_dir(&root, &to_posix(parent)) {
+        Ok(parent) => parent,
+        Err(response) => return response,
+    };
+    let target = parent.join(name);
+    recovery_result(recovery::save_as(&root, &target, content.as_bytes())
+        .map(|_| relative_posix(&root, &target).unwrap()))
 }
 
 // ---------- handlers: raw files ----------
@@ -1324,26 +1406,24 @@ async fn api_raw_file(
 
 // ---------- handlers: static UI ----------
 
-/// Look up an embedded build artifact. Returns `None` for missing files and for
-/// paths that try to escape the bundle (`..`, drive letters, backslashes).
-fn embedded_asset(rel: &str) -> Option<&'static include_dir::File<'static>> {
-    let mut parts = Vec::new();
-    for segment in rel.split('/') {
-        if segment.is_empty() || segment == "." {
-            continue;
+async fn asset(host: &Host, rel: &str) -> Option<Bytes> {
+    match host {
+        Host::Desktop(lookup) => lookup(rel).map(Bytes::from_static),
+        Host::Browser { dist, .. } => {
+            let path = tokio::fs::canonicalize(dist.join(rel)).await.ok()?;
+            if !path.starts_with(dist) || !tokio::fs::metadata(&path).await.ok()?.is_file() {
+                return None;
+            }
+            tokio::fs::read(path).await.ok().map(Bytes::from)
         }
-        if segment == ".." || segment.contains(':') || segment.contains('\\') {
-            return None;
-        }
-        parts.push(segment);
     }
-    if parts.is_empty() {
-        return None;
-    }
-    DIST.get_file(parts.join("/"))
 }
 
-async fn static_handler(OriginalUri(uri): OriginalUri, method: Method) -> Response {
+async fn static_handler(
+    State(state): State<Arc<ServerState>>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return text_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
@@ -1358,13 +1438,13 @@ async fn static_handler(OriginalUri(uri): OriginalUri, method: Method) -> Respon
         return text_response(StatusCode::FORBIDDEN, "Forbidden");
     }
     let mut serve_rel = rel.clone();
-    let mut file = embedded_asset(&serve_rel);
+    let mut file = asset(&state.host, &serve_rel).await;
     if file.is_none() && Path::new(&serve_rel).extension().is_none() {
         // SPA fallback for routes without a file extension.
         serve_rel = "index.html".to_string();
-        file = embedded_asset(&serve_rel);
+        file = asset(&state.host, &serve_rel).await;
     }
-    let Some(file) = file else {
+    let Some(bytes) = file else {
         return text_response(StatusCode::NOT_FOUND, "Not found");
     };
     let cache_control = if serve_rel.starts_with("assets/") {
@@ -1372,7 +1452,7 @@ async fn static_handler(OriginalUri(uri): OriginalUri, method: Method) -> Respon
     } else {
         "no-cache"
     };
-    let bytes = file.contents();
+    let length = bytes.len();
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
@@ -1381,7 +1461,7 @@ async fn static_handler(OriginalUri(uri): OriginalUri, method: Method) -> Respon
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type_for(Path::new(&serve_rel)))
-        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::CONTENT_LENGTH, length.to_string())
         .header(header::CACHE_CONTROL, cache_control)
         .body(body)
         .unwrap()
@@ -1424,21 +1504,51 @@ async fn api_not_found() -> Response {
     json_error(StatusCode::NOT_FOUND, "Unknown API")
 }
 
-pub fn router(state: Arc<ServerState>) -> Router {
-    Router::new()
-        .route("/api/info", get(api_info))
+fn router(state: Arc<ServerState>) -> Router {
+    let mut app = Router::new();
+    if matches!(state.host, Host::Browser { .. }) {
+        app = app.route("/api/root", any(api_root).layer(DefaultBodyLimit::max(65536)));
+    }
+    app.route("/api/info", get(api_info))
         .route("/api/tree", get(api_tree))
-        .route("/api/file", get(api_read_file).post(api_write_file))
-        .route("/api/mkdir", post(api_mkdir))
-        .route("/api/create", post(api_create_file))
-        .route("/api/rename", post(api_rename))
-        .route("/api/delete", post(api_delete))
+        .route("/api/file", get(api_read_file).merge(mutation(api_write_file)))
+        .route("/api/mkdir", mutation(|s, p| create_entry(s, p, true)))
+        .route("/api/create", mutation(|s, p| create_entry(s, p, false)))
+        .route("/api/rename", mutation(api_rename))
+        .route("/api/delete", mutation(api_delete))
+        .route("/api/save-as", mutation(api_save_as))
+        .route("/api/recovery", get(api_recovery))
+        .route("/api/restore", mutation(api_restore))
         .route("/api/watch", get(api_watch))
         .route("/api/files/{*rest}", get(api_raw_file))
         .route("/api/{*rest}", any(api_not_found))
         .fallback(any(static_handler))
         .layer(DefaultBodyLimit::max(MAX_TEXT_BYTES + 65536))
         .with_state(state)
+}
+
+fn canonical_folder(path: &Path) -> Result<PathBuf, String> {
+    stdfs::canonicalize(path)
+        .ok()
+        .filter(|real| real.is_dir())
+        .map(clean_path)
+        .ok_or_else(|| format!("Folder not found: {}", path.display()))
+}
+
+/// The standalone host reads UI assets at runtime and has no desktop grants.
+pub fn browser(
+    root: &Path,
+    dist: &Path,
+    control_token: Option<String>,
+) -> Result<(PathBuf, Router), String> {
+    let root = canonical_folder(root)?;
+    let dist = stdfs::canonicalize(dist)
+        .ok()
+        .filter(|dir| dir.join("index.html").is_file())
+        .ok_or_else(|| "The UI is not built yet. Run npm ci and npm run build".to_string())?;
+    let host = Host::Browser { dist, control_token: control_token.filter(|s| !s.is_empty()) };
+    let state = ServerState::new(root.clone(), host);
+    Ok((root, router(state)))
 }
 
 fn try_bind(port: u16) -> Option<std::net::TcpListener> {
@@ -1451,17 +1561,15 @@ fn try_bind(port: u16) -> Option<std::net::TcpListener> {
 pub fn start(
     root: PathBuf,
     preferred_port: Option<u16>,
+    embedded_asset: fn(&str) -> Option<&'static [u8]>,
 ) -> Result<(u16, Arc<ServerState>), String> {
-    if DIST.get_file("index.html").is_none() {
+    if embedded_asset("index.html").is_none() {
         return Err("界面资源未打包进程序，请运行 npm run pack:desktop 重新构建".to_string());
     }
-    let root = canonical_clean(&root);
-    if !root.is_dir() {
-        return Err(format!("文件夹不存在：{}", root.display()));
-    }
+    let root = canonical_folder(&root)?;
     let mut candidates: Vec<u16> = Vec::new();
     if let Some(stored) = preferred_port {
-        if stored > 1024 {
+        if stored == 0 || stored > 1024 {
             candidates.push(stored);
         }
     }
@@ -1471,26 +1579,15 @@ pub fn start(
         }
     }
 
-    let mut bound: Option<(u16, std::net::TcpListener)> = None;
-    for port in candidates {
-        if let Some(listener) = try_bind(port) {
-            bound = Some((port, listener));
-            break;
-        }
-    }
-    let (port, listener) = match bound {
-        Some(pair) => pair,
-        None => {
-            let listener = try_bind(0).ok_or_else(|| "无法绑定本地端口".to_string())?;
-            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-            (port, listener)
-        }
-    };
+    candidates.push(0);
+    let listener = candidates.into_iter().find_map(try_bind)
+        .ok_or_else(|| "无法绑定本地端口".to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("无法监听本地端口：{e}"))?;
 
-    let state = ServerState::new(root);
+    let state = ServerState::new(root, Host::Desktop(embedded_asset));
     let app_state = state.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

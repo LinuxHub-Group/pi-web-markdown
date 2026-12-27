@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, constants, readFile, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { access, constants, readFile, readdir, stat, symlink, truncate, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { buffer, json as parseJSON } from "node:stream/consumers";
 import test from "node:test";
@@ -64,7 +64,11 @@ test("file: manual JSON saves persist Markdown and text, reject invalid writes",
   const { root, read, json } = await fixture(t);
   for (const path of [note, "记录.txt"]) {
     const content = `# 保存 ${path}\n`;
-    const saved = await json("file", { path, content });
+    const { version } = await read(path);
+    assert.match(version, /^[a-f0-9]{64}$/);
+    const saved = await json("file", { path, content, version });
+    assert.notEqual(saved.version, version);
+    assert.equal((await read(path)).version, saved.version);
     assert.equal(saved.ok, true);
     assert.equal(saved.size, Buffer.byteLength(content));
     assert.ok(Number.isFinite(saved.mtime) && saved.mtime > 0);
@@ -101,7 +105,7 @@ test("file: read-only copy remains readable after denied save", async (t) => {
   if (await access(readonly, constants.W_OK).then(() => true, () => false)) {
     return t.skip("Current user/filesystem can write despite chmod 0444");
   }
-  await json("file", { path, content: "修改" }, 500);
+  await json("file", { path, content: "修改", version: (await read(path)).version }, 500);
   assert.equal(await disk(readonly), "只读");
 });
 
@@ -113,7 +117,7 @@ test("mkdir/create/rename/delete: conflicts, case-only rename and recursive dele
   assert.deepEqual(await json("mkdir", { path: dir }), { ok: true, path: dir, type: "dir" });
   assert.deepEqual(await json("create", { path }), { ok: true, path, type: "file" });
   assert.equal(await disk(join(root, path)), "");
-  await json("file", { path, content: "正文" });
+  await json("file", { path, content: "正文", version: (await read(path)).version });
   await json("create", { path }, 409, "exists");
   await json("mkdir", { path: dir }, 409, "exists");
   await json("create", { path: other });
@@ -144,7 +148,7 @@ test("entry errors: JSON only, invalid names/parents and protected root", async 
   }
   await json("rename", { path: note, name: "a/b" }, 400, "invalid_name");
   await json("create", { path: "missing/file.md" }, 404, "not_found");
-  await json("create", { path: `${note}/child` }, rust ? 400 : 404, rust ? "invalid_parent" : "not_found");
+  await json("create", { path: `${note}/child` }, 400, "invalid_parent");
   await json("delete", {}, 400, "invalid_path");
   await json("rename", { path: ".", name: "变更" }, 403, "forbidden");
   await json("delete", { path: "." }, 403, "forbidden");
@@ -190,11 +194,12 @@ test("host difference: only a desktop allow_dir permits standalone files; no tre
   const res = await http(`files/${encodeURIComponent(posix(path))}`);
   assert.equal(res.statusCode, rust ? 200 : 403);
   if (rust) assert.equal((await buffer(res)).toString(), "独立");
-  await json("file", { path, content: "单独保存" }, rust ? 200 : 403);
+  await json("file", { path, version: data.version, content: "单独保存" }, rust ? 200 : 403);
+  await json("save-as", { path, name: "副本.md", content: "禁止" }, 403);
   await json("rename", { path, name: "移动.md" }, 403, "forbidden");
   await json("delete", { path }, 403, "forbidden");
   for (const op of ["mkdir", "create"]) {
-    await json(op, { path: join(standalone, "新建") }, rust ? 403 : 400, rust ? "forbidden" : "invalid_name");
+    await json(op, { path: join(standalone, "新建") }, 403, "forbidden");
   }
   assert.equal(await disk(path), rust ? "单独保存" : "独立");
 });
@@ -249,19 +254,105 @@ test("host difference: token-protected root POST vs desktop set_root, closing th
   await json("delete", { path: join(root, note) }, 403, "forbidden");
 });
 
-test("M2 gap: stale draft B must not overwrite external edit C after reading A", async (t) => {
-  const { root, read, http } = await fixture(t);
+test("stale drafts: same size and mtime, missing version, deletion and no SSE", async (t) => {
+  const { root, read, json } = await fixture(t);
   const path = "记录.txt";
   const file = join(root, path);
+  const time = new Date(1700000000000);
   await writeFile(file, "A");
-  assert.equal((await read(path)).content, "A");
-  const draft = { path, content: "B" };
+  await utimes(file, time, time);
+  const { version, mtime } = await read(path);
   await writeFile(file, "C");
-  const res = await http("file", { body: JSON.stringify(draft), headers: jsonHeaders });
-  const actual = await disk(file);
-  if (res.statusCode === 200 && actual === "B") {
-    return t.todo("DATA LOSS: HTTP 200, B overwrote C; no save baseline checked");
+  await utimes(file, time, time);
+  assert.equal((await read(path)).mtime, mtime);
+  await json("file", { path, content: "B" }, 428, "version_required");
+  await json("file", { path, content: "B", version }, 409, "conflict");
+  assert.equal(await disk(file), "C");
+  await unlink(file);
+  await json("file", { path, content: "B", version }, 409, "conflict");
+  await assert.rejects(stat(file), { code: "ENOENT" });
+  const copy = { root, path, name: "副本.md", content: "B" };
+  await json("save-as", { ...copy, name: "../x.md" }, 400);
+  assert.equal((await json("save-as", copy)).path, copy.name);
+  await json("save-as", { ...copy, content: "X" }, 409, "exists");
+  assert.equal((await read(copy.name)).content, "B");
+});
+
+test("two simultaneous saves: only one may replace the baseline", async (t) => {
+  const { read, http, json } = await fixture(t);
+  const { version } = await read(note);
+  const responses = await Promise.all(["甲", "乙"].map(content => http("file", {
+    headers: jsonHeaders, body: JSON.stringify({ path: note, content, version }),
+  })));
+  const results = await Promise.all(responses.map(r => parseJSON(r)));
+  const status = responses.map(r => r.statusCode);
+  assert.deepEqual([...status].sort(), [200, 409]);
+  assert.equal((await read(note)).version, results[status.indexOf(200)].version);
+  assert.equal((await json("recovery")).entries.length, 1);
+});
+
+test("recover history and deleted directory copies without overwriting; isolate roots", async (t) => {
+  const { root, next, read, json, switchRoot } = await fixture(t);
+  const { content, version } = await read(note);
+  await json("file", { path: note, content: "edited", version });
+  const { entries: [history] } = await json("recovery");
+  assert.equal(history.path, note);
+  assert.equal(history.kind, "history");
+  assert.equal(history.size, Buffer.byteLength(content));
+  await json("restore", { root, id: history.id }, 409, "exists");
+  await json("restore", { root, id: history.id, name: "../unsafe" }, 400);
+  await json("restore", { root, id: "../other" }, 403);
+  const result = await json("restore", { root, id: history.id, name: "原始.md" });
+  assert.equal((await read(result.path)).content, content);
+  assert.equal((await read(note)).content, "edited");
+  await json("delete", { root, path: dirname(note) });
+  const trash = (await json("recovery")).entries.find(record => record.kind === "trash");
+  assert.ok(trash.isDir);
+  await json("mkdir", { path: dirname(note) });
+  await json("restore", { root, id: trash.id }, 409);
+  await json("restore", { root, id: trash.id, name: "另一个位置" });
+  assert.equal((await read("另一个位置/同名.md")).content, "edited");
+  assert.equal((await read("另一个位置/图 片.svg")).kind, "image");
+  await switchRoot();
+  assert.deepEqual((await json("recovery")).entries, []);
+  await json("restore", { root, id: trash.id }, 409, "root_changed");
+  await json("restore", { root: next, id: trash.id }, 404);
+  await json("delete", { root, path: "新.md" }, 409, "root_changed");
+  assert.equal((await read("新.md")).content, "新库");
+});
+
+test("history expiry never removes trash and oversized deletion keeps the original", async (t) => {
+  const { root, dataDir, read, json } = await fixture(t);
+  const save = async content => json("file", { path: note, content, version: (await read(note)).version });
+  await save("one");
+  await json("delete", { path: "记录.txt" });
+  const records = (await json("recovery")).entries;
+  const store = join(dataDir, "recovery-v1");
+  const [scope] = await readdir(store);
+  for (const entry of records) {
+    await writeFile(join(store, scope, entry.id, "entry.json"), JSON.stringify({ ...entry, time: 0 }));
   }
-  assert.equal(actual, "C");
-  assert.equal(res.statusCode, 409);
+  await save("two");
+  const current = (await json("recovery")).entries;
+  assert.equal(current.length, 2);
+  const trash = current.find(item => item.kind === "trash");
+  assert.equal(trash.time, 0);
+  assert.ok(current.find(item => item.kind === "history").time > 0);
+  await json("restore", { id: trash.id });
+  assert.equal((await read("记录.txt")).content, "原文");
+  // Sparse file in the fixture only. The quota check must precede any move.
+  if (process.platform !== "win32") {
+    await truncate(join(root, "记录.txt"), 1024 ** 3 + 1);
+    await json("delete", { path: "记录.txt" }, 500);
+    assert.equal((await stat(join(root, "记录.txt"))).size, 1024 ** 3 + 1);
+  }
+});
+
+test("storage failure blocks both replacement and deletion", async (t) => {
+  const { root, dataDir, read, json } = await fixture(t);
+  const { content, version } = await read(note);
+  await writeFile(join(dataDir, "recovery-v1"), "not a directory");
+  await json("file", { path: note, content: "replacement", version }, 500);
+  await json("delete", { path: note }, 500);
+  assert.equal(await disk(join(root, note)), content);
 });

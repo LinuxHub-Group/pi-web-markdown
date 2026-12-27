@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -9,6 +9,7 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { json as parseJSON } from "node:stream/consumers";
 import { after, before } from "node:test";
+import { buildServer } from "../../server.mjs";
 
 const project = resolve(import.meta.dirname, "../..");
 const backend = process.env.PI_MD_TEST_BACKEND ?? "node";
@@ -18,34 +19,29 @@ export const note = "中文 目录/同名.md";
 export const image = "中文 目录/图 片.svg";
 export const posix = (path) => path.replaceAll("\\", "/");
 
-// Build once. Cargo can prune the copied lockfile without touching the desktop crate.
-let binary;
-if (rust) {
-  let build;
-  before(async () => {
-    build = await mkdtemp(join(tmpdir(), "pi-md-build-"));
-    await cp(join(import.meta.dirname, "rust"), build, { recursive: true });
-    await copyFile(join(project, "src-tauri/src/server.rs"), join(build, "server.rs"));
-    await copyFile(join(project, "src-tauri/Cargo.lock"), join(build, "Cargo.lock"));
-    await mkdir(join(build, "resources/dist"), { recursive: true });
-    await copyFile(join(project, "index.html"), join(build, "resources/dist/index.html"));
-    execFileSync("cargo", ["build", "--quiet", "--target-dir", "target"], {
-      cwd: build, stdio: "inherit", timeout: 600_000,
-    });
-    binary = join(build, "target/debug/pi-md-api-test" + (process.platform === "win32" ? ".exe" : ""));
-  });
-  after(async () => {
-    if (build) await rm(build, { recursive: true, force: true, maxRetries: 3 });
-  });
-}
+// Build once per suite, not once per child. Never delete a caller's Cargo cache.
+let binary, build;
+before(async () => {
+  if (!process.env.CARGO_TARGET_DIR) build = await mkdtemp(join(tmpdir(), "pi-md-build-"));
+  binary = buildServer({ desktop: rust, targetDir: build });
+});
+after(async () => {
+  if (build) await rm(build, { recursive: true, force: true, maxRetries: 3 });
+});
 
-async function portOf(child) {
-  const lines = createInterface({ input: child.stdout, signal: AbortSignal.timeout(10_000) });
-  for await (const line of lines) {
-    const match = /^\[pi-md\] open +http:\/\/127\.0\.0\.1:(\d+)$/.exec(line);
-    if (match) return Number(match[1]);
+async function portOf(lines) {
+  const timeout = AbortSignal.timeout(10_000);
+  const stop = () => lines.close();
+  timeout.addEventListener("abort", stop);
+  try {
+    for await (const line of lines) {
+      const match = /^\[pi-md\] open +http:\/\/127\.0\.0\.1:(\d+)$/.exec(line);
+      if (match) return Number(match[1]);
+    }
+    throw new Error(`${backend} server did not report its loopback port`);
+  } finally {
+    timeout.removeEventListener("abort", stop);
   }
-  throw new Error(`${backend} server did not report its loopback port`);
 }
 
 export async function fixture(t) {
@@ -55,6 +51,7 @@ export async function fixture(t) {
   const standalone = join(dir, "独立");
   const next = join(dir, "新库");
   const readonly = join(root, "只读.md");
+  const dataDir = join(dir, "app-data");
   let child;
   t.after(async () => {
     if (child?.kill()) await once(child, "close");
@@ -80,15 +77,16 @@ export async function fixture(t) {
   await mkdir(next);
   await writeFile(join(next, "新.md"), "新库");
 
+  await mkdir(dataDir);
   const token = randomUUID();
-  child = rust
-    ? spawn(binary, [root, standalone, next], { cwd: dir })
-    : spawn(process.execPath, [join(project, "server.mjs"), root, "--no-open", "--hostname=127.0.0.1", "--port=0"], {
-        cwd: dir, env: { ...process.env, PI_MD_CONTROL_TOKEN: token },
-      });
+  const args = rust ? [root, standalone, next] : [root, "--no-open", "--hostname=127.0.0.1", "--port=0"];
+  child = spawn(binary, args, {
+    cwd: dir,
+    env: { ...process.env, PI_MD_DATA_DIR: dataDir, PI_MD_CONTROL_TOKEN: token, PI_MD_EXIT_ON_STDIN_CLOSE: "1" },
+  });
   child.stderr.pipe(process.stderr);
   await once(child, "spawn");
-  const port = await portOf(child);
+  const port = await portOf(createInterface({ input: child.stdout }));
 
   // No caller-supplied origin, redirects, proxy or connection to a running app.
   function http(path, { body, headers, signal = AbortSignal.timeout(10_000) } = {}) {
@@ -117,11 +115,18 @@ export async function fixture(t) {
   }
 
   const read = (path, status) => json(`file?path=${encodeURIComponent(path)}`, undefined, status);
-  const switchRoot = () => rust
-    ? child.stdin.write("switch\n")
-    : json("root", { root: next }, 200, undefined, { "x-pi-md-token": token });
+  async function switchRoot() {
+    if (!rust) return json("root", { root: next }, 200, undefined, { "x-pi-md-token": token });
+    // Wait until set_root has actually finished, even when a test has no SSE subscription.
+    const lines = createInterface({ input: child.stdout, signal: AbortSignal.timeout(10_000) });
+    child.stdin.write("switch\n");
+    for await (const line of lines) {
+      if (line === "[pi-md] switched") return;
+    }
+    throw new Error("Desktop host did not confirm the root switch");
+  }
   const info = await json("info");
   assert.equal(info.root, root);
   assert.equal(info.name, basename(root));
-  return { root, outside, standalone, next, readonly, http, json, read, switchRoot };
+  return { root, outside, standalone, next, readonly, dataDir, http, json, read, switchRoot };
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stages the built UI for compile-time embedding:
-//   src-tauri/resources/dist/   embedded into the exe by server.rs (include_dir!)
+//   src-tauri/resources/dist/   embedded into the exe by src-tauri/src/lib.rs (include_dir!)
 // This folder is a build input only; it is not shipped next to the executable.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

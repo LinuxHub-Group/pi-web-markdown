@@ -7,6 +7,7 @@ release/
 .pack-out/
 
 # generated Tauri/Rust artifacts
+server-core/target/
 src-tauri/target/
 src-tauri/resources/
 src-tauri/gen/
