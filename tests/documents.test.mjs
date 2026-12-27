@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import 'fake-indexeddb/auto';
 import { discardDraft, listDrafts, storeDraft } from '../src/lib/drafts.ts';
+import { prepareAssets, assetPayload } from '../src/lib/attachments.ts';
 import { editTab, observeFile, recoveredTab, savedTab, snapshot, tabIsDirty } from '../src/lib/documents.ts';
 
 const note = (content = 'A') => ({
@@ -11,6 +12,53 @@ const note = (content = 'A') => ({
 const opened = () => ({ id: crypto.randomUUID(), root: '/notes', key: note().abs, abs: note().abs,
   file: note(), draft: null, loading: false, error: null });
 const saved = { version: 'revision-B', mtime: 2, size: 1 };
+
+test('screenshots stay with a renamed draft, survive recovery and follow undo / redo without writing stale links', async () => {
+  const first = prepareAssets([new File(['image'], 'scope.png', { type: 'image/png' })]);
+  const tab = { ...editTab(opened(), first.text), assets: first.assets, abs: '/notes/重命名.md' };
+  const undone = editTab(tab, 'A');
+  assert.equal(snapshot(undone), null);
+  assert.deepEqual(await assetPayload('A', undone.assets), {});
+  assert.equal(snapshot(editTab(tab, '其他内容')).assets, undefined);
+  assert.deepEqual(await assetPayload(first.text.replace('assets/', 'https://example.org/assets/'), first.assets), {});
+  assert.deepEqual(await assetPayload(first.text.replace('.png)', '.png.bak)'), first.assets), {});
+  const redo = editTab(undone, first.text);
+  await storeDraft(snapshot(redo));
+  const reopened = await import('../src/lib/drafts.ts?reopen-assets');
+  const draft = (await reopened.listDrafts(tab.root)).find(d => d.key === tab.id);
+  assert.equal(draft.abs, tab.abs);
+  const recovered = recoveredTab({ ...opened(), abs: tab.abs }, draft);
+  assert.equal(await recovered.assets[0].blob.text(), 'image');
+  assert.equal(recovered.draft, first.text);
+  const conflict = observeFile(recovered, note('外部更新'));
+  assert.equal(conflict.assets, recovered.assets);
+  assert.ok(conflict.conflict);
+  await discardDraft(draft.key);
+  assert.ok(!(await listDrafts(tab.root)).some(item => item.key === tab.id));
+});
+
+test('the saved snapshot acknowledges only its own assets and preserves later screenshots', async () => {
+  const file = new File([new Uint8Array(70001).fill(0xaa)], 'a.png', { type: 'image/png' });
+  const a = prepareAssets([file]);
+  const b = prepareAssets([file], a.assets);
+  assert.notEqual(a.assets[0].name, b.assets[1].name);
+  const payload = await assetPayload(a.text, b.assets);
+  assert.equal(payload.assets.length, 1);
+  assert.equal(payload.assets[0].data, Buffer.alloc(70001, 0xaa).toString('base64'));
+  const current = { ...opened(), draft: a.text + b.text, saving: true, assets: b.assets };
+  const savedA = savedTab(current, a.text, saved);
+  assert.equal(savedA.draft, current.draft);
+  assert.deepEqual(savedA.assets, [b.assets[1]]);
+  assert.equal(snapshot(savedA).version, saved.version);
+  assert.deepEqual(savedTab(savedA, current.draft, saved).assets, []);
+});
+
+test('invalid attachments and excess pending bytes or files fail before changing text', () => {
+  const one = new File(['a'], 'a.png', { type: 'image/png' });
+  assert.throws(() => prepareAssets([new File(['a'], 'a.svg', { type: 'image/svg+xml' })]), TypeError);
+  assert.throws(() => prepareAssets(Array(33).fill(one)), RangeError);
+  assert.throws(() => prepareAssets([one], [{ name: 'old.png', blob: { size: 16 * 1024 ** 2 } }]), RangeError);
+});
 
 test('A → local B → external C: never rebase B on C, even after repeated refreshes', () => {
   const tab = editTab(opened(), 'B');

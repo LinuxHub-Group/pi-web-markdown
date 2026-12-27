@@ -1,5 +1,6 @@
 import type { FilePayload } from "../types";
 import type { Draft } from "./drafts";
+import { referencedAssets, type DraftAsset } from "./attachments.ts";
 
 export interface OpenTab {
   id: string; // independent of renames and never reused after close
@@ -8,6 +9,7 @@ export interface OpenTab {
   abs: string;
   file: FilePayload | null;
   draft: string | null;
+  assets?: DraftAsset[];
   loading: boolean;
   error: string | null;
   saving?: boolean;
@@ -30,7 +32,7 @@ export function editTab(tab: OpenTab, text: string): OpenTab {
  * file.version from before the first keystroke, not the latest SSE notification. */
 export function observeFile(tab: OpenTab, disk: FilePayload | null, error: string | null = null): OpenTab {
   if (tab.saving) return tab;
-  if (tabIsDirty(tab) && disk?.content !== tab.draft) {
+  if (tab.draft !== null && (disk?.content !== tab.draft || referencedAssets(tab.draft, tab.assets).length)) {
     const unchanged = disk?.version && disk.version === tab.file?.version;
     return { ...tab, loading: false, error, conflict: unchanged ? undefined : { disk } };
   }
@@ -39,8 +41,10 @@ export function observeFile(tab: OpenTab, disk: FilePayload | null, error: strin
 
 export function savedTab(tab: OpenTab, text: string, saved: SavedFile): OpenTab {
   if (!tab.file) return tab;
+  const written = new Set(referencedAssets(text, tab.assets));
   return {
     ...tab, saving: false, conflict: undefined, error: null,
+    assets: tab.assets?.filter(asset => !written.has(asset)),
     file: { ...tab.file, ...saved, content: text },
     draft: tab.draft === text ? null : tab.draft,
   };
@@ -48,14 +52,16 @@ export function savedTab(tab: OpenTab, text: string, saved: SavedFile): OpenTab 
 
 export function snapshot(tab: OpenTab): Draft | null {
   if (tab.draft === null || !tab.file?.version) return null;
-  return { key: tab.id, root: tab.root, abs: tab.abs, version: tab.file.version, content: tab.draft, time: Date.now() };
+  const assets = referencedAssets(tab.draft, tab.assets);
+  return { key: tab.id, root: tab.root, abs: tab.abs, version: tab.file.version,
+    content: tab.draft, time: Date.now(), ...(assets.length ? { assets } : {}) };
 }
 
 // Opening a recovery record is an explicit user action, not a write. A deleted
 // source still needs a text editor so the draft can be copied or saved as a new file.
 export function recoveredTab(tab: OpenTab, draft: Draft): OpenTab {
   if (tabIsDirty(tab) || tab.saving || tab.root !== draft.root || tab.abs !== draft.abs) return tab;
-  if (tab.file?.content === draft.content) return tab;
+  if (tab.file?.content === draft.content && !draft.assets?.length) return tab;
   const disk = tab.file;
   const slash = tab.abs.lastIndexOf("/");
   const file: FilePayload = disk?.content !== undefined ? disk : {
@@ -64,6 +70,6 @@ export function recoveredTab(tab: OpenTab, draft: Draft): OpenTab {
   };
   return {
     ...tab, id: draft.key, file: { ...file, version: draft.version }, loading: false, error: null,
-    draft: draft.content, conflict: disk?.version === draft.version ? undefined : { disk },
+    draft: draft.content, assets: draft.assets, conflict: disk?.version === draft.version ? undefined : { disk },
   };
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { markdownPaste, pasteIntoEditor } from '../src/lib/markdown-paste.ts';
+import { insertEditorText, markdownPaste, pasteIntoEditor } from '../src/lib/markdown-paste.ts';
+import { clipboardAssets, prepareAssets } from '../src/lib/attachments.ts';
 
 const clipboard = (formats) => ({ getData: (key) => formats[key] ?? '' });
 const convert = (html, plain = '') => markdownPaste(clipboard({ 'text/html': html, 'text/plain': plain }));
@@ -85,6 +86,20 @@ function simulate({ plain = false, readOnly = false, command = true } = {}) {
   }, editor, (text) => changes.push(text));
   return { editor, prevented, calls, changes };
 }
+
+test('attach screenshot bytes in one selection edit but prefer Markdown, Excel or plain text over image flavors', () => {
+  const files = [new File(['PNG'], '截图.png', { type: 'image/png' })];
+  const get = formats => clipboardAssets({ ...clipboard(formats), files });
+  for (const formats of [{ 'text/markdown': '# x' }, { 'text/html': '<table><tr><td>a</td></tr></table>' },
+    { 'text/plain': '复制' }, { 'text/tab-separated-values': 'a\tb' }]) assert.deepEqual(get(formats), []);
+  const { text, assets } = prepareAssets(get({ 'text/html': '<img src="file:///not-used">' }));
+  assert.equal(text, `![截图.png](assets/${assets[0].name})`);
+  const { editor, changes, calls } = simulate({ plain: true, command: false });
+  insertEditorText(editor, text, value => changes.push(value));
+  assert.deepEqual(changes, [`甲${text}乙`]);
+  assert.deepEqual(calls, [['insertText', false, text]]);
+  assert.equal(editor.selectionStart, 1 + text.length);
+});
 
 test('leave native edits alone on plain or read-only input', () => {
   for (const options of [{ plain: true }, { readOnly: true }]) {

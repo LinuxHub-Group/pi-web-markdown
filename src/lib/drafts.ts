@@ -1,3 +1,5 @@
+import type { DraftAsset } from "./attachments";
+
 // IndexedDB is private to this profile + origin, not part of the notes directory.
 // A fresh key per open tab prevents two windows editing the same file from
 // overwriting each other's recovery records. Transactions execute in issue order.
@@ -7,6 +9,7 @@ export interface Draft {
   abs: string;
   version: string;
   content: string;
+  assets?: DraftAsset[];
   time: number;
 }
 
@@ -53,7 +56,8 @@ async function transact(root?: string, put?: Draft, remove?: string): Promise<Dr
         }
       }
       if (put) {
-        const bytes = new TextEncoder().encode(put.content).byteLength;
+        const bytes = new TextEncoder().encode(put.content).byteLength
+          + (put.assets?.reduce((sum, asset) => sum + asset.blob.size, 0) ?? 0);
         if (used + bytes > budget) { tx.abort(); return; }
         meta.put({ key: put.key, time: put.time, bytes });
         drafts.put(put);

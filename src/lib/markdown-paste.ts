@@ -107,6 +107,10 @@ export function pasteIntoEditor(
   if (text === null) return;
 
   event.preventDefault();
+  insertEditorText(editor, text, onChange);
+}
+
+export function insertEditorText(editor: HTMLTextAreaElement, text: string, onChange: (value: string) => void): void {
   // WebView2/Chromium: one native edit replaces the selection, moves the caret,
   // emits input for React and keeps Ctrl+Z. setRangeText alone loses native undo.
   const doc = editor.ownerDocument;
