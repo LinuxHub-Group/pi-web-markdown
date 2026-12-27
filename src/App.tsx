@@ -1153,7 +1153,8 @@ export function App() {
                     onClick={() => setMode(item)}
                     aria-pressed={active}
                     className="file-viewer-mode-button"
-                    title={item === "split" ? label(locale, "md.splitModeHint") : undefined}
+                    title={item === "split" ? label(locale, "md.splitModeHint")
+                      : item === "source" ? label(locale, "md.sourceModeHint") : undefined}
                     style={{
                       background: active ? "var(--bg-selected)" : "transparent",
                       color: active ? "var(--text)" : "var(--text-muted)",

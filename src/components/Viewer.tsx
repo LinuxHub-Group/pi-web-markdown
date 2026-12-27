@@ -1,4 +1,5 @@
-import { type MouseEvent, useMemo } from "react";
+import { type MouseEvent, useMemo, useRef } from "react";
+import { pasteIntoEditor } from "@/lib/markdown-paste";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
@@ -117,12 +118,15 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile }: { file: FilePay
   );
 }
 
-function SourceEditor({ value, editable, onChange, locale }: {
+function SourceEditor({ value, editable, markdown, onChange, locale }: {
   value: string;
   editable: boolean;
+  markdown: boolean;
   onChange: (value: string) => void;
   locale: string;
 }) {
+  const composing = useRef(false);
+  const plainPaste = useRef(false);
   return (
     <div className="md-editor-wrap">
       <textarea
@@ -130,6 +134,17 @@ function SourceEditor({ value, editable, onChange, locale }: {
         value={value}
         readOnly={!editable}
         onChange={(event) => onChange(event.target.value)}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        onKeyDown={(event) => {
+          plainPaste.current = (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v";
+        }}
+        onKeyUp={() => { plainPaste.current = false; }}
+        onBlur={() => { plainPaste.current = false; composing.current = false; }}
+        onPaste={(event) => {
+          if (!markdown || !editable || composing.current || plainPaste.current) return;
+          pasteIntoEditor(event, event.currentTarget, onChange);
+        }}
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
@@ -145,7 +160,7 @@ function SourceEditor({ value, editable, onChange, locale }: {
 export function Viewer({ file, mode, content, editable, rootDir, onOpenFile, onChange, locale }: ViewerProps) {
   const editor = (
     <div className="md-source-wrap md-source-editor-wrap">
-      <SourceEditor value={content} editable={editable} onChange={onChange} locale={locale} />
+      <SourceEditor value={content} editable={editable} markdown={file.kind === "markdown"} onChange={onChange} locale={locale} />
     </div>
   );
 

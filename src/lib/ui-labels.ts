@@ -22,6 +22,7 @@ const LABELS: Record<string, Record<string, string>> = {
   "md.openRaw": { "zh-CN": "在新标签页打开", "zh-TW": "在新分頁開啟", en: "Open in a new tab", ko: "새 탭에서 열기", ru: "Открыть в новой вкладке" },
   "md.backToApp": { "zh-CN": "返回预览", "zh-TW": "返回預覽", en: "Back to preview", ko: "미리보기로 돌아가기", ru: "Вернуться к просмотру" },
   "md.splitMode": { "zh-CN": "预览模式", "zh-TW": "預覽模式", en: "Preview mode", ko: "미리 보기 모드", ru: "Режим предпросмотра" },
+  "md.sourceModeHint": { "zh-CN": "Ctrl+V 粘贴为 Markdown，Ctrl+Shift+V 粘贴纯文本", "zh-TW": "Ctrl+V 貼上為 Markdown，Ctrl+Shift+V 貼上純文字", en: "Ctrl+V: paste as Markdown; Ctrl+Shift+V: paste plain text", ko: "Ctrl+V: Markdown으로 붙여넣기, Ctrl+Shift+V: 일반 텍스트로 붙여넣기", ru: "Ctrl+V — вставить как Markdown, Ctrl+Shift+V — вставить простой текст" },
   "md.splitModeHint": { "zh-CN": "左侧预览，右侧源代码（可编辑）", "zh-TW": "左側預覽，右側原始碼（可編輯）", en: "Preview on the left, editable source on the right", ko: "왼쪽 미리 보기, 오른쪽 편집 가능한 소스", ru: "Слева предпросмотр, справа редактор исходника" },
   "md.save": { "zh-CN": "保存", "zh-TW": "儲存", en: "Save", ko: "저장", ru: "Сохранить" },
   "md.saving": { "zh-CN": "保存中…", "zh-TW": "儲存中…", en: "Saving…", ko: "저장 중…", ru: "Сохранение…" },
