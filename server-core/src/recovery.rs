@@ -335,7 +335,7 @@ fn archive(root: &Path, real: &Path, original: Option<&[u8]>) -> io::Result<Stri
     Ok(entry.id)
 }
 
-fn baseline(root: &Path, real: &Path, expected: &str) -> io::Result<(Vec<u8>, fs::Permissions)> {
+pub(super) fn baseline(root: &Path, real: &Path, expected: &str) -> io::Result<(Vec<u8>, fs::Permissions)> {
     relative(root, real)?;
     let m = inspect(real)?;
     if !m.is_file() || m.permissions().readonly() {

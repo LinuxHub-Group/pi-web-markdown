@@ -191,14 +191,14 @@ fn embedded_asset(rel: &str) -> Option<&'static [u8]> {
     DIST.get_file(rel).map(|file| file.contents())
 }
 
-fn ensure_server(state: &Arc<AppState>, root: &Path) -> Result<u16, String> {
+fn ensure_server(state: &Arc<AppState>, root: &Path, library_open: bool) -> Result<u16, String> {
     let mut guard = state.server.lock().unwrap();
     if let Some(existing) = guard.as_ref() {
         existing.set_root(root)?;
         return Ok(*state.port.lock().unwrap());
     }
     let cfg = read_config(&state.config_path);
-    let (port, embedded) = server::start(root.to_path_buf(), cfg.desktop_port, embedded_asset)?;
+    let (port, embedded) = server::start(root.to_path_buf(), cfg.desktop_port, library_open, embedded_asset)?;
     *state.port.lock().unwrap() = port;
     *guard = Some(embedded);
     if cfg.desktop_port != Some(port) {
@@ -209,9 +209,9 @@ fn ensure_server(state: &Arc<AppState>, root: &Path) -> Result<u16, String> {
     Ok(port)
 }
 
-fn switch_root(state: &Arc<AppState>, root: &Path) -> Result<(), String> {
+fn switch_root(state: &Arc<AppState>, root: &Path, library_open: bool) -> Result<(), String> {
     let root = clean_path(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
-    ensure_server(state, &root)?;
+    ensure_server(state, &root, library_open)?;
     *state.root.lock().unwrap() = Some(root);
     Ok(())
 }
@@ -501,6 +501,38 @@ fn notify_host(app: &AppHandle, payload: serde_json::Value) {
     }
 }
 
+// WebView2 routes OS file drops to the shell, not the textarea. Probe the
+// client position before reading any bytes; never grant access to the source
+// directory for an attachment. A tab change during the read cancels insertion.
+fn handle_drop(app: &AppHandle, paths: &[PathBuf], x: f64, y: f64) {
+    let Some(first) = paths.first() else { return };
+    if !server::dropped::supported(paths) {
+        return open_target(app, first);
+    }
+    let Some(window) = app.get_webview_window("main") else { return };
+    let port = *app.state::<Arc<AppState>>().port.lock().unwrap();
+    let local = format!("location.origin==='http://127.0.0.1:{port}' && location.pathname==='/'");
+    let probe = format!(
+        "({local}) ? (document.elementFromPoint({x}/devicePixelRatio,{y}/devicePixelRatio)?.dataset.dropId || 'open') : 'ignore'"
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    if window.eval_with_callback(probe, move |result| { let _ = tx.send(result); }).is_err() {
+        return;
+    }
+    let Ok(result) = rx.recv_timeout(Duration::from_secs(2)) else { return };
+    let id = result.trim_matches('"');
+    if id == "open" {
+        return open_target(app, first);
+    }
+    if id.len() != 36 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return;
+    }
+    let files = serde_json::json!(server::dropped::read(paths));
+    let _ = window.eval(format!(
+        "if ({local}) document.querySelector('textarea[data-drop-id=\"{id}\"]')?.dispatchEvent(new CustomEvent('pi-md-attach',{{detail:{files}}}));"
+    ));
+}
+
 fn open_target(app: &AppHandle, input: &Path) {
     let Some(target) = resolve_target(input) else {
         message_error("文件夹不存在", &input.to_string_lossy());
@@ -526,7 +558,7 @@ fn open_target(app: &AppHandle, input: &Path) {
             return;
         }
         let root = clean_path(fs::canonicalize(&target.root).unwrap_or_else(|_| target.root.clone()));
-        if let Err(err) = switch_root(&state, &root) {
+        if let Err(err) = switch_root(&state, &root, true) {
             message_error("无法启动 Pi Web MarkDown 本地服务", &err);
             return;
         }
@@ -545,11 +577,13 @@ fn open_target(app: &AppHandle, input: &Path) {
     }
 
     // Startup: switch to the target folder and create the window on it.
-    if let Err(err) = switch_root(&state, &target.root) {
+    if let Err(err) = switch_root(&state, &target.root, target.file.is_none()) {
         message_error("无法启动 Pi Web MarkDown 本地服务", &err);
         return;
     }
-    remember_root(&state, &target.root);
+    if target.file.is_none() {
+        remember_root(&state, &target.root);
+    }
 
     let port = *state.port.lock().unwrap();
     let base = format!("http://127.0.0.1:{port}");
@@ -648,11 +682,11 @@ pub fn run() {
             }
         }))
         .on_window_event(|window, event| match event {
-            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-                if let Some(path) = paths.first() {
-                    let app = window.app_handle().clone();
-                    open_target(&app, path);
-                }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, position, .. }) => {
+                let app = window.app_handle().clone();
+                let paths = paths.clone();
+                let (x, y) = (position.x, position.y);
+                std::thread::spawn(move || handle_drop(&app, &paths, x, y));
             }
             WindowEvent::CloseRequested { .. } => save_window_state(window),
             _ => {}

@@ -9,7 +9,8 @@ fn main() {
     let root = args.next().unwrap();
     let standalone = args.next().unwrap();
     let next = args.next().unwrap();
-    let (port, state) = server::start(root, Some(0), |path| {
+    let library_open = std::env::args_os().nth(4).is_none();
+    let (port, state) = server::start(root, Some(0), library_open, |path| {
         (path == "index.html").then_some(include_bytes!("../../../index.html").as_slice())
     })
     .unwrap();

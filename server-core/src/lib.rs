@@ -1,6 +1,9 @@
 //! Local file service and HTTP/SSE routes shared by the browser and desktop hosts.
 
+mod attachments;
+pub mod dropped;
 mod recovery;
+mod search;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -482,6 +485,9 @@ pub struct ServerState {
     // Serialize root switches and mutations, including both revision checks.
     mutation: Mutex<()>,
     host: Host,
+    // A desktop single-file launch needs its parent for relative links, not
+    // a library grant. Only an explicit folder selection promotes that scope.
+    library_open: AtomicBool,
     root: RwLock<PathBuf>,
     /// Desktop session grants (previous roots and independently opened folders).
     allowed: RwLock<Vec<PathBuf>>,
@@ -490,11 +496,12 @@ pub struct ServerState {
 }
 
 impl ServerState {
-    fn new(root: PathBuf, host: Host) -> Arc<Self> {
+    fn new(root: PathBuf, host: Host, library_open: bool) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
         let state = Arc::new(ServerState {
             mutation: Mutex::new(()),
             host,
+            library_open: AtomicBool::new(library_open),
             root: RwLock::new(root.clone()),
             allowed: RwLock::new(Vec::new()),
             events,
@@ -507,6 +514,10 @@ impl ServerState {
 
     fn root(&self) -> PathBuf {
         self.root.read().unwrap().clone()
+    }
+
+    fn library_open(&self) -> bool {
+        self.library_open.load(AtomicOrdering::Acquire)
     }
 
     fn allowed_roots(&self) -> Vec<PathBuf> {
@@ -548,6 +559,7 @@ impl ServerState {
             // Old SSE streams belong to the previous folder; closing them makes EventSource reconnect.
             let _ = self.events.send(WatchMsg::Reset);
         }
+        self.library_open.store(true, AtomicOrdering::Release);
         Ok(())
     }
 
@@ -760,7 +772,12 @@ async fn api_root(
     json_response(StatusCode::OK, info_payload(&state))
 }
 
+fn library_required() -> Response {
+    api_error(StatusCode::FORBIDDEN, "forbidden", "Open a library first")
+}
+
 async fn api_tree(State(state): State<Arc<ServerState>>) -> Response {
+    if !state.library_open() { return library_required(); }
     let root = state.root();
     let name = root_name_of(&root);
     let walk_root = root.clone();
@@ -928,12 +945,29 @@ fn api_write_file(state: &ServerState, payload: &Value) -> Response {
         return api_error(StatusCode::PRECONDITION_REQUIRED, "version_required", "Reopen the file before saving");
     };
     let scope = if path_inside(&root, &real) { &root } else { real.parent().unwrap_or(&root) };
-    match recovery::save(scope, &real, expected, content.as_bytes()) {
+    // Reject stale snapshots before publishing anything. save() still rechecks
+    // the baseline after the attachments have been flushed.
+    if payload.get("assets").is_some() {
+        if !path_inside(&root, &real) {
+            return api_error(StatusCode::FORBIDDEN, "forbidden", "Attachments require a library");
+        }
+        if let Err(e) = recovery::baseline(scope, &real, expected) {
+            return match e.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound => version_conflict(),
+                _ => recovery_result(Err(e)),
+            };
+        }
+    }
+    let result = attachments::with_assets(&root, &real, payload, || {
+        recovery::save(scope, &real, expected, content.as_bytes())
+    });
+    match result {
         Ok(version) => json_response(StatusCode::OK, json!({
             "ok": true, "version": version, "size": content.len(),
             "mtime": stdfs::metadata(&real).as_ref().ok().map(mtime_ms),
         })),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => version_conflict(),
+        Err(e) if payload.get("assets").is_some() => recovery_result(Err(e)),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
     }
 }
@@ -1176,12 +1210,19 @@ async fn serialized(state: Arc<ServerState>, op: impl FnOnce(&ServerState) -> Re
 }
 
 fn mutation(op: fn(&ServerState, &Value) -> Response) -> axum::routing::MethodRouter<Arc<ServerState>> {
+    write_route(op, true)
+}
+
+fn write_route(op: fn(&ServerState, &Value) -> Response, folder_only: bool) -> axum::routing::MethodRouter<Arc<ServerState>> {
     post(move |State(state): State<Arc<ServerState>>, headers: HeaderMap, body: Bytes| async move {
-        let payload = match parse_json_body(&headers, &body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
         serialized(state, move |state| {
+            let payload = match parse_json_body(&headers, &body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            if (folder_only || payload.get("assets").is_some()) && !state.library_open() {
+                return library_required();
+            }
             if let Some(root) = payload.get("root") {
                 if !root.as_str().is_some_and(|dir| same_entry(&state.root(), Path::new(dir))) {
                     return api_error(StatusCode::CONFLICT, "root_changed", "Folder changed");
@@ -1197,6 +1238,7 @@ fn recovery_result(result: std::io::Result<String>) -> Response {
     match result {
         Ok(path) => json_response(StatusCode::OK, json!({ "ok": true, "path": path })),
         Err(e) => match e.kind() {
+            ErrorKind::InvalidInput => api_error(StatusCode::BAD_REQUEST, "invalid_input", "Invalid input"),
             ErrorKind::AlreadyExists => api_error(StatusCode::CONFLICT, "exists", "Already exists"),
             ErrorKind::NotFound => api_error(StatusCode::NOT_FOUND, "not_found", "Not found"),
             ErrorKind::PermissionDenied => api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden"),
@@ -1253,8 +1295,12 @@ fn api_save_as(state: &ServerState, payload: &Value) -> Response {
         Err(response) => return response,
     };
     let target = parent.join(name);
-    recovery_result(recovery::save_as(&root, &target, content.as_bytes())
-        .map(|_| relative_posix(&root, &target).unwrap()))
+    if payload.get("assets").is_some() && stdfs::symlink_metadata(&target).is_ok() {
+        return api_error(StatusCode::CONFLICT, "exists", "Already exists");
+    }
+    recovery_result(attachments::with_assets(&root, &target, payload, || {
+        recovery::save_as(&root, &target, content.as_bytes())
+    }).map(|_| relative_posix(&root, &target).unwrap()))
 }
 
 // ---------- handlers: raw files ----------
@@ -1509,14 +1555,18 @@ fn router(state: Arc<ServerState>) -> Router {
     if matches!(state.host, Host::Browser { .. }) {
         app = app.route("/api/root", any(api_root).layer(DefaultBodyLimit::max(65536)));
     }
+    // 16 MiB binary attachments encoded as base64 plus escaped JSON text.
+    // Decoded text and binary budgets are enforced independently at save time.
+    let save_limit = DefaultBodyLimit::max(48 * 1024 * 1024);
     app.route("/api/info", get(api_info))
         .route("/api/tree", get(api_tree))
-        .route("/api/file", get(api_read_file).merge(mutation(api_write_file)))
+        .route("/api/search", get(search::api_search))
+        .route("/api/file", get(api_read_file).merge(write_route(api_write_file, false).layer(save_limit)))
         .route("/api/mkdir", mutation(|s, p| create_entry(s, p, true)))
         .route("/api/create", mutation(|s, p| create_entry(s, p, false)))
         .route("/api/rename", mutation(api_rename))
         .route("/api/delete", mutation(api_delete))
-        .route("/api/save-as", mutation(api_save_as))
+        .route("/api/save-as", mutation(api_save_as).layer(save_limit))
         .route("/api/recovery", get(api_recovery))
         .route("/api/restore", mutation(api_restore))
         .route("/api/watch", get(api_watch))
@@ -1547,7 +1597,7 @@ pub fn browser(
         .filter(|dir| dir.join("index.html").is_file())
         .ok_or_else(|| "The UI is not built yet. Run npm ci and npm run build".to_string())?;
     let host = Host::Browser { dist, control_token: control_token.filter(|s| !s.is_empty()) };
-    let state = ServerState::new(root.clone(), host);
+    let state = ServerState::new(root.clone(), host, true);
     Ok((root, router(state)))
 }
 
@@ -1561,6 +1611,7 @@ fn try_bind(port: u16) -> Option<std::net::TcpListener> {
 pub fn start(
     root: PathBuf,
     preferred_port: Option<u16>,
+    library_open: bool,
     embedded_asset: fn(&str) -> Option<&'static [u8]>,
 ) -> Result<(u16, Arc<ServerState>), String> {
     if embedded_asset("index.html").is_none() {
@@ -1587,7 +1638,7 @@ pub fn start(
         .set_nonblocking(true)
         .map_err(|e| format!("无法监听本地端口：{e}"))?;
 
-    let state = ServerState::new(root, Host::Desktop(embedded_asset));
+    let state = ServerState::new(root, Host::Desktop(embedded_asset), library_open);
     let app_state = state.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

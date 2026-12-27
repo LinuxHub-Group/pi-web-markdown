@@ -44,7 +44,7 @@ async function portOf(lines) {
   }
 }
 
-export async function fixture(t) {
+export async function fixture(t, { single = false } = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-md-api-")));
   const root = join(dir, "临时 库");
   const outside = join(dir, "库外.md");
@@ -80,6 +80,7 @@ export async function fixture(t) {
   await mkdir(dataDir);
   const token = randomUUID();
   const args = rust ? [root, standalone, next] : [root, "--no-open", "--hostname=127.0.0.1", "--port=0"];
+  if (rust && single) args.push("single");
   child = spawn(binary, args, {
     cwd: dir,
     env: { ...process.env, PI_MD_DATA_DIR: dataDir, PI_MD_CONTROL_TOKEN: token, PI_MD_EXIT_ON_STDIN_CLOSE: "1" },

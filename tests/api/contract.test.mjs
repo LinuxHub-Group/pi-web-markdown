@@ -356,3 +356,113 @@ test("storage failure blocks both replacement and deletion", async (t) => {
   await json("delete", { path: note }, 500);
   assert.equal(await disk(join(root, note)), content);
 });
+
+const searchUrl = (q, root) => `search?${new URLSearchParams(root ? { q, root } : { q })}`;
+
+test("search: unopened Markdown, literal terms, Unicode snippets and fresh disk contents", async (t) => {
+  const { root, json } = await fixture(t);
+  const dir = "中文 目录/未展开";
+  const path = `${dir}/同名.MARKDOWN`;
+  await json("mkdir", { path: dir });
+  const register = "TIM1_CCR4 = TIM1_CCR4 + 1;";
+  await writeFile(join(root, path), `# 测试\r\n\r\nSTM32G431 采样波形\r\n${register}\r[CH1]+.*\n${"🧪".repeat(500)}波形细节${"试".repeat(500)}`);
+  await writeFile(join(root, note), "STM32G474");
+  await writeFile(join(root, "记录.txt"), register);
+  await writeFile(join(root, "TIM1_CCR4.md"), "only in the filename");
+  const search = q => json(searchUrl(q, posix(root)));
+  const data = await search("采样波");
+  assert.equal(data.root, root);
+  assert.equal(data.truncated, false);
+  assert.deepEqual(data.results, [{ path, line: 3, snippet: "STM32G431 采样波形" }]);
+  assert.deepEqual((await search("STM32G431")).results, data.results);
+  assert.deepEqual((await search("STM32G474")).results, [{ path: note, line: 1, snippet: "STM32G474" }]);
+  assert.deepEqual((await search("TIM1_CCR4")).results, [{ path, line: 4, snippet: register }]);
+  assert.deepEqual((await search("tim1_ccr4")).results, []);
+  assert.deepEqual((await search("[CH1]+.*")).results, [{ path, line: 5, snippet: "[CH1]+.*" }]);
+  const [hit] = (await search("波形细节")).results;
+  assert.equal(hit.line, 6);
+  assert.match(hit.snippet, /^…🧪+波形细节试+…$/u);
+  assert.ok(hit.snippet.length < 150);
+  await writeFile(join(root, path), "外部改动后\nTIM2_CCR3");
+  assert.deepEqual((await search("TIM1_CCR4")).results, []);
+  assert.deepEqual((await search("TIM2_CCR3")).results, [{ path, line: 2, snippet: "TIM2_CCR3" }]);
+});
+
+test("search: skip hidden and ignored directories, oversized, binary and invalid UTF-8 notes", async (t) => {
+  const { root, json } = await fixture(t);
+  const { mkdir } = await import("node:fs/promises");
+  const q = "不应列出的词";
+  const initial = await json(searchUrl(q));
+  for (const dir of [".cache", "node_modules"]) {
+    await mkdir(join(root, dir));
+    await writeFile(join(root, dir, "inside.md"), q);
+  }
+  await writeFile(join(root, ".private.md"), q);
+  await writeFile(join(root, "binary.mdx"), `${q}\0`);
+  await writeFile(join(root, "invalid.mkd"), Buffer.concat([Buffer.from(q), Buffer.of(0xff)]));
+  await writeFile(join(root, "large.mdown"), q);
+  await truncate(join(root, "large.mdown"), 4 * 1024 * 1024 + 1);
+  const result = await json(searchUrl(q));
+  assert.deepEqual(result.results, []);
+  assert.equal(result.skipped, initial.skipped + 6);
+  assert.equal(result.truncated, false);
+});
+
+test("search: file links are not followed, even inside the current library", async (t) => {
+  const { root, outside, json } = await fixture(t);
+  await writeFile(join(root, note), "链接目标");
+  await writeFile(outside, "链接目标");
+  try {
+    await symlink(join(root, note), join(root, "inside.md"), "file");
+    await symlink(outside, join(root, "outside.md"), "file");
+  } catch (err) {
+    if (["EPERM", "ENOTSUP", "EACCES"].includes(err.code)) return t.skip(`symlink: ${err.code}`);
+    throw err;
+  }
+  const result = await json(searchUrl("链接目标"));
+  assert.deepEqual(result.results, [{ path: note, line: 1, snippet: "链接目标" }]);
+  assert.ok(result.skipped >= 2);
+});
+
+test("search: no traversal via a directory link or Windows junction to a permitted desktop folder", async (t) => {
+  const { root, standalone, json } = await fixture(t);
+  try {
+    await symlink(standalone, join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
+  } catch (err) {
+    if (["EPERM", "ENOTSUP", "EACCES"].includes(err.code)) return t.skip(`directory link: ${err.code}`);
+    throw err;
+  }
+  const result = await json(searchUrl("独立"));
+  assert.deepEqual(result.results, []);
+  assert.ok(result.skipped >= 1);
+});
+
+test("search: restrict scans to the active library, not standalone grants or old roots", async (t) => {
+  const { root, standalone, next, json, switchRoot } = await fixture(t);
+  await json(searchUrl("独立", standalone), undefined, 409, "root_changed");
+  assert.deepEqual((await json(searchUrl("独立"))).results, []);
+  assert.deepEqual((await json(searchUrl("新库"))).results, []);
+  await switchRoot();
+  await json(searchUrl("另一篇", root), undefined, 409, "root_changed");
+  assert.deepEqual((await json(searchUrl("另一篇"))).results, []);
+  const result = await json(searchUrl("新库", next));
+  assert.equal(result.root, next);
+  assert.deepEqual(result.results, [{ path: "新.md", line: 1, snippet: "新库" }]);
+});
+
+test("search: validate queries and report truncation only when another matching line exists", async (t) => {
+  const { root, json } = await fixture(t);
+  for (const q of ["", "   ", "a\nb", "a\0b", "字".repeat(257)]) {
+    await json(searchUrl(q), undefined, 400, "invalid_query");
+  }
+  const q = "批量命中";
+  await writeFile(join(root, note), `${q}\n`.repeat(200));
+  const complete = await json(searchUrl(q));
+  assert.equal(complete.results.length, 200);
+  assert.equal(complete.results.at(-1).line, 200);
+  assert.equal(complete.truncated, false);
+  await writeFile(join(root, note), `${q}\n`.repeat(201));
+  const limited = await json(searchUrl(q));
+  assert.deepEqual(limited.results, complete.results);
+  assert.equal(limited.truncated, true);
+});
