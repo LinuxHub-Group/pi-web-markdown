@@ -280,6 +280,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.md-confirm-backdrop,
+.md-recovery-modal::backdrop {
   background: rgba(0, 0, 0, 0.28);
 }
 
@@ -421,6 +425,107 @@
 .md-confirm-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* Recovery and conflict actions share the entry and confirmation dialog skin. */
+.md-recovery-modal {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: none;
+  overflow: visible;
+  background: transparent;
+}
+
+.md-recovery-modal .md-confirm-dialog {
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.md-recovery-modal .md-confirm-actions {
+  flex-wrap: wrap;
+}
+
+.md-recovery-wide {
+  display: flex;
+  flex-direction: column;
+  width: min(660px, calc(100vw - 32px));
+}
+
+.md-recovery-list {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 4px 4px;
+}
+
+.md-recovery-list h3 {
+  margin: 14px 0 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.md-recovery-row,
+.md-conflict-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  font-size: 12px;
+}
+
+.md-recovery-row + .md-recovery-row {
+  border-top: 1px solid var(--border);
+}
+
+.md-recovery-meta,
+.md-conflict-bar > strong {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.md-recovery-meta small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.md-conflict-bar {
+  flex: none;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.md-conflict-bar > strong {
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.md-recovery-row > .md-confirm-btn,
+.md-conflict-bar > .md-confirm-btn {
+  padding: 0 9px;
+}
+
+.md-disk-text {
+  width: 100%;
+  height: 55vh;
+  color: var(--text);
+  font-family: var(--font-mono);
+  line-height: 1.6;
+  resize: none;
+}
+
+.md-disk-text:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 /* ---------- sidebar sections: open files + folder tree ---------- */

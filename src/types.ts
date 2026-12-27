@@ -24,6 +24,8 @@ export interface FilePayload {
   language: string;
   kind: FileKind;
   content?: string;
+  /** Content revision of the raw bytes read by the file service. */
+  version?: string;
 }
 
 export type ViewMode = "preview" | "source" | "split";

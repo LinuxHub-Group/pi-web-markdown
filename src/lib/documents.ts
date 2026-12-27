@@ -1,0 +1,69 @@
+import type { FilePayload } from "../types";
+import type { Draft } from "./drafts";
+
+export interface OpenTab {
+  id: string; // independent of renames and never reused after close
+  root: string;
+  key: string;
+  abs: string;
+  file: FilePayload | null;
+  draft: string | null;
+  loading: boolean;
+  error: string | null;
+  saving?: boolean;
+  conflict?: { disk: FilePayload | null };
+}
+
+export interface SavedFile { version: string; size: number; mtime: number }
+
+export function tabIsDirty(tab: OpenTab): boolean {
+  return tab.draft !== null;
+}
+
+export function editTab(tab: OpenTab, text: string): OpenTab {
+  // While B is being saved, even undoing to A is a subsequent edit.
+  const clean = !tab.saving && !tab.conflict && text === tab.file?.content;
+  return { ...tab, draft: clean ? null : text };
+}
+
+/** A refresh never silently rebases a dirty draft. The editor continues to use
+ * file.version from before the first keystroke, not the latest SSE notification. */
+export function observeFile(tab: OpenTab, disk: FilePayload | null, error: string | null = null): OpenTab {
+  if (tab.saving) return tab;
+  if (tabIsDirty(tab) && disk?.content !== tab.draft) {
+    const unchanged = disk?.version && disk.version === tab.file?.version;
+    return { ...tab, loading: false, error, conflict: unchanged ? undefined : { disk } };
+  }
+  return { ...tab, file: disk, draft: null, loading: false, error, conflict: undefined };
+}
+
+export function savedTab(tab: OpenTab, text: string, saved: SavedFile): OpenTab {
+  if (!tab.file) return tab;
+  return {
+    ...tab, saving: false, conflict: undefined, error: null,
+    file: { ...tab.file, ...saved, content: text },
+    draft: tab.draft === text ? null : tab.draft,
+  };
+}
+
+export function snapshot(tab: OpenTab): Draft | null {
+  if (tab.draft === null || !tab.file?.version) return null;
+  return { key: tab.id, root: tab.root, abs: tab.abs, version: tab.file.version, content: tab.draft, time: Date.now() };
+}
+
+// Opening a recovery record is an explicit user action, not a write. A deleted
+// source still needs a text editor so the draft can be copied or saved as a new file.
+export function recoveredTab(tab: OpenTab, draft: Draft): OpenTab {
+  if (tabIsDirty(tab) || tab.saving || tab.root !== draft.root || tab.abs !== draft.abs) return tab;
+  if (tab.file?.content === draft.content) return tab;
+  const disk = tab.file;
+  const slash = tab.abs.lastIndexOf("/");
+  const file: FilePayload = disk?.content !== undefined ? disk : {
+    abs: tab.abs, dir: tab.abs.slice(0, slash), name: tab.abs.slice(slash + 1), path: "",
+    size: 0, mtime: 0, content: "", language: "markdown", kind: /\.txt$/i.test(tab.abs) ? "text" : "markdown",
+  };
+  return {
+    ...tab, id: draft.key, file: { ...file, version: draft.version }, loading: false, error: null,
+    draft: draft.content, conflict: disk?.version === draft.version ? undefined : { disk },
+  };
+}

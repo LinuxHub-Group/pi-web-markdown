@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { useDocuments } from "@/hooks/useDocuments";
+import { editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
+import { discardDraft, listDrafts, type Draft } from "@/lib/drafts";
+import { FileApiError, fileRequest } from "@/lib/file-api";
+import { ConflictBar, RecoveryDialog } from "@/components/RecoveryDialog";
 import { label } from "@/lib/ui-labels";
 import { DeleteDialog } from "@/components/DeleteDialog";
 import { EntryDialog } from "@/components/EntryDialog";
@@ -63,15 +68,14 @@ function formatSize(bytes: number): string {
 }
 
 /** Turn a failed create / rename response into a short localized message. */
-function actionError(locale: string, data: unknown, status: number, fallbackKey: string): string {
-  const payload = data && typeof data === "object" ? data as { error?: unknown; code?: unknown } : {};
-  const code = typeof payload.code === "string" ? payload.code : "";
+function actionError(locale: string, cause: unknown, fallbackKey: string): string {
+  const code = cause instanceof FileApiError ? cause.code : "";
   const prefix = label(locale, fallbackKey);
   if (code === "exists") return `${prefix}: ${label(locale, "md.nameExists")}`;
   if (code === "invalid_name" || code === "invalid_parent") return `${prefix}: ${label(locale, "md.invalidName")}`;
   if (code === "forbidden") return `${prefix}: ${label(locale, "md.forbidden")}`;
   if (code === "not_found") return `${prefix}: ${label(locale, "md.notFound")}`;
-  const detail = typeof payload.error === "string" && payload.error ? payload.error : `HTTP ${status}`;
+  const detail = cause instanceof Error ? cause.message : String(cause);
   return `${prefix}: ${detail}`;
 }
 
@@ -98,33 +102,17 @@ function relativeToRoot(abs: string, rootDir: string): string | null {
   const cmpFile = caseInsensitive ? file.toLowerCase() : file;
   const cmpRoot = caseInsensitive ? root.toLowerCase() : root;
   if (cmpFile === cmpRoot) return "";
-  const prefix = root === "/" ? "/" : `${cmpRoot}/`;
-  if (!cmpFile.startsWith(prefix)) return null;
-  return root === "/" ? file.slice(1) : file.slice(root.length + 1);
+  const prefix = cmpRoot.endsWith("/") ? cmpRoot : `${cmpRoot}/`;
+  return cmpFile.startsWith(prefix) ? file.slice(prefix.length) : null;
 }
 
 function rootOfInfo(info: RootInfo | null): string {
   return info ? trimTrailingSlash(info.root.replace(/\\/g, "/")) : "";
 }
 
-interface OpenTab {
-  key: string;
-  abs: string;
-  file: FilePayload | null;
-  draft: string | null;
-  loading: boolean;
-  error: string | null;
-}
-
 type HostEvent =
   | { type: "openFiles"; paths?: unknown }
   | { type: "openFolder"; root?: string; name?: string };
-
-function tabIsDirty(tab: OpenTab): boolean {
-  const file = tab.file;
-  if (!file || (file.kind !== "markdown" && file.kind !== "text") || tab.draft === null) return false;
-  return tab.draft !== (file.content ?? "");
-}
 
 export function App() {
   const { t, locale } = useI18n();
@@ -164,11 +152,12 @@ export function App() {
   );
   const folderOpenRef = useRef(folderOpen);
 
-  const [tabs, setTabsState] = useState<OpenTab[]>([]);
-  const tabsRef = useRef<OpenTab[]>([]);
+  const { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed } = useDocuments(localeRef);
+  const [recovery, setRecovery] = useState<{ root: string; drafts: Draft[] } | null>(null);
+  const treeRequest = useRef(0);
+  const infoRequest = useRef(0);
   const [activeKey, setActiveKeyState] = useState<string | null>(null);
   const activeKeyRef = useRef<string | null>(null);
-  const fetchSeqRef = useRef<Map<string, number>>(new Map());
 
   const [mode, setMode] = useState<ViewMode>(() => {
     const stored = readStored("pi-md:mode");
@@ -176,8 +165,6 @@ export function App() {
   });
   const [sidebarOpen, setSidebarOpen] = useState(() => readStored("pi-md:sidebar") !== "0");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [savingKey, setSavingKey] = useState<string | null>(null);
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [openMenuOpen, setOpenMenuOpen] = useState(false);
   const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -189,6 +176,15 @@ export function App() {
     infoRef.current = next;
     setInfo(next);
     const dir = rootOfInfo(next);
+    if (dir !== rootDirRef.current) {
+      treeRequest.current++;
+      setRecovery(null);
+      setDeleteTarget(null);
+      setCtxMenu(null);
+      treeEditRef.current = null;
+      setTreeEdit(null);
+      setTree([]);
+    }
     rootDirRef.current = dir;
     setRootDir(dir);
   }, []);
@@ -197,16 +193,6 @@ export function App() {
     activeKeyRef.current = key;
     setActiveKeyState(key);
   }, []);
-
-  const commitTabs = useCallback((updater: (prev: OpenTab[]) => OpenTab[]) => {
-    const next = updater(tabsRef.current);
-    tabsRef.current = next;
-    setTabsState(next);
-  }, []);
-
-  const updateTab = useCallback((key: string, updater: (tab: OpenTab) => OpenTab) => {
-    commitTabs((prev) => prev.map((tab) => (tab.key === key ? updater(tab) : tab)));
-  }, [commitTabs]);
 
   const expandAncestors = useCallback((relPath: string) => {
     const parts = relPath.split("/");
@@ -296,19 +282,20 @@ export function App() {
   }, [clearTreeEdit]);
 
   const loadTree = useCallback(async (): Promise<TreeNode[]> => {
+    const seq = ++treeRequest.current;
     try {
-      const response = await fetch("/api/tree", { cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const data = await fileRequest<RootInfo & { entries: TreeNode[] }>("/api/tree");
+      if (seq !== treeRequest.current || rootOfInfo(data) !== rootDirRef.current) return [];
       const entries: TreeNode[] = Array.isArray(data.entries) ? data.entries : [];
       setTree(entries);
       setTreeError(null);
       return entries;
     } catch (cause) {
+      if (seq !== treeRequest.current) return [];
       setTreeError(`${label(localeRef.current, "md.treeFailed")}: ${String((cause as Error)?.message || cause)}`);
       return [];
     } finally {
-      setTreeLoading(false);
+      if (seq === treeRequest.current) setTreeLoading(false);
     }
   }, []);
 
@@ -318,16 +305,9 @@ export function App() {
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      const response = await fetch("/api/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: target.path }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setDeleteError(actionError(localeRef.current, data, response.status, "md.deleteFailed"));
-        return;
-      }
+      const origin = rootDirRef.current;
+      await fileRequest("/api/delete", { path: target.path, root: origin });
+      if (origin !== rootDirRef.current) return;
       const covers = (rel: string) => rel === target.path
         || (target.type === "dir" && rel.startsWith(`${target.path}/`));
       // Close every tab that pointed inside what was just removed.
@@ -342,7 +322,6 @@ export function App() {
       }
       if (removedKeys.size > 0) {
         const next = prev.filter((tab) => !removedKeys.has(tab.key));
-        for (const key of removedKeys) fetchSeqRef.current.delete(key);
         commitTabs(() => next);
         const active = activeKeyRef.current;
         if (active && removedKeys.has(active)) {
@@ -371,48 +350,11 @@ export function App() {
       setDeleteTarget(null);
       await loadTree();
     } catch (cause) {
-      setDeleteError(`${label(localeRef.current, "md.deleteFailed")}: ${String((cause as Error)?.message || cause)}`);
+      setDeleteError(actionError(localeRef.current, cause, "md.deleteFailed"));
     } finally {
       setDeleteBusy(false);
     }
   }, [commitTabs, deleteBusy, deleteTarget, loadTree, setActiveKey]);
-
-  const loadTab = useCallback(async (key: string, abs: string, opts?: { silent?: boolean }) => {
-    const silent = opts?.silent === true;
-    const seq = (fetchSeqRef.current.get(key) ?? 0) + 1;
-    fetchSeqRef.current.set(key, seq);
-    if (!silent) updateTab(key, (tab) => ({ ...tab, loading: true, error: null }));
-    try {
-      const response = await fetch(`/api/file?path=${encodeURIComponent(abs)}`, { cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (fetchSeqRef.current.get(key) !== seq) return;
-      if (!tabsRef.current.some((tab) => tab.key === key)) return;
-      if (!response.ok) {
-        const message = response.status === 404
-          ? label(localeRef.current, "md.fileGone")
-          : `${label(localeRef.current, "md.loadFailed")}: ${data.error || `HTTP ${response.status}`}`;
-        updateTab(key, (tab) => {
-          // Keep an edited draft so an external delete never discards text.
-          const keepDraft = tab.draft !== null;
-          return {
-            ...tab,
-            loading: false,
-            error: message,
-            file: keepDraft ? tab.file : null,
-            draft: keepDraft ? tab.draft : null,
-          };
-        });
-        return;
-      }
-      const payload = data as FilePayload;
-      updateTab(key, (tab) => ({ ...tab, file: payload, loading: false, error: null }));
-    } catch (cause) {
-      if (fetchSeqRef.current.get(key) !== seq) return;
-      if (!tabsRef.current.some((tab) => tab.key === key)) return;
-      const message = `${label(localeRef.current, "md.loadFailed")}: ${String((cause as Error)?.message || cause)}`;
-      updateTab(key, (tab) => ({ ...tab, loading: false, error: message }));
-    }
-  }, [updateTab]);
 
   const activateTab = useCallback((key: string) => {
     setActiveKey(key);
@@ -435,7 +377,8 @@ export function App() {
       activateTab(key);
       return;
     }
-    const placeholder: OpenTab = { key, abs, file: null, draft: null, loading: true, error: null };
+    const root = relativeToRoot(abs, rootDirRef.current) ? rootDirRef.current : getFileDirectory(abs);
+    const placeholder: OpenTab = { key, abs, id: crypto.randomUUID(), root, file: null, draft: null, loading: true, error: null };
     commitTabs((prev) => (prev.some((tab) => tab.key === key) ? prev : [...prev, placeholder]));
     setActiveKey(key);
     if (folderOpenRef.current) {
@@ -459,7 +402,6 @@ export function App() {
     const index = prev.findIndex((tab) => tab.key === key);
     if (index < 0) return;
     const next = prev.filter((tab) => tab.key !== key);
-    fetchSeqRef.current.delete(key);
     commitTabs(() => next);
     if (activeKeyRef.current === key) {
       const neighbor = next[index] ?? next[index - 1] ?? null;
@@ -473,50 +415,6 @@ export function App() {
       }
     }
   }, [commitTabs, expandAncestors, setActiveKey]);
-
-  const saveTab = useCallback(async (key: string) => {
-    const tab = tabsRef.current.find((item) => item.key === key);
-    const current = tab?.file;
-    const text = tab?.draft ?? null;
-    if (!tab || !current || text === null) return;
-    if (current.kind !== "markdown" && current.kind !== "text") return;
-    if (text === (current.content ?? "")) {
-      updateTab(key, (item) => ({ ...item, draft: null }));
-      return;
-    }
-    setSavingKey(key);
-    setSaveNotice(null);
-    try {
-      const response = await fetch("/api/file", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: current.abs, content: text }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-      updateTab(key, (item) => {
-        if (!item.file || item.file.abs !== current.abs) return item;
-        return {
-          ...item,
-          file: {
-            ...item.file,
-            content: text,
-            size: typeof data.size === "number" ? data.size : item.file.size,
-            mtime: typeof data.mtime === "number" ? data.mtime : item.file.mtime,
-          },
-          draft: item.draft === text ? null : item.draft,
-          error: null,
-        };
-      });
-      const saved = label(localeRef.current, "md.saved");
-      setSaveNotice(saved);
-      window.setTimeout(() => setSaveNotice((value) => (value === saved ? null : value)), 1800);
-    } catch (cause) {
-      setSaveNotice(`${label(localeRef.current, "md.saveFailed")}: ${String((cause as Error)?.message || cause)}`);
-    } finally {
-      setSavingKey((value) => (value === key ? null : value));
-    }
-  }, [updateTab]);
 
   /** Apply a rename to open tabs in place: new keys/paths, drafts kept, file payload refreshed. */
   const applyRenameToTabs = useCallback((type: "dir" | "file", fromRel: string, toRel: string) => {
@@ -550,7 +448,6 @@ export function App() {
     if (active && remap.has(active)) setActiveKey(remap.get(active)!);
     for (const [oldKey, newKey] of remap) {
       if (oldKey === newKey) continue;
-      fetchSeqRef.current.delete(oldKey);
       const tab = nextTabs.find((item) => item.key === newKey);
       if (tab) void loadTab(newKey, tab.abs, { silent: true });
     }
@@ -567,18 +464,11 @@ export function App() {
     setEditError(null);
     const locale = localeRef.current;
     const fallbackKey = edit.kind === "rename" ? "md.renameFailed" : "md.createFailed";
+    const root = rootDirRef.current;
     try {
       if (edit.kind === "rename") {
-        const response = await fetch("/api/rename", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: edit.path, name }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          setEditError(actionError(locale, data, response.status, fallbackKey));
-          return;
-        }
+        const data = await fileRequest<{ to: string }>("/api/rename", { root, path: edit.path, name });
+        if (rootDirRef.current !== root) return;
         const fromRel = edit.path;
         const toRel = typeof data.to === "string" && data.to
           ? data.to
@@ -608,16 +498,8 @@ export function App() {
       }
 
       const rel = edit.parent ? `${edit.parent}/${name}` : name;
-      const response = await fetch(edit.kind === "create-dir" ? "/api/mkdir" : "/api/create", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: rel }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setEditError(actionError(locale, data, response.status, fallbackKey));
-        return;
-      }
+      const data = await fileRequest<{ path: string }>(edit.kind === "create-dir" ? "/api/mkdir" : "/api/create", { root, path: rel });
+      if (rootDirRef.current !== root) return;
       const createdRel = typeof data.path === "string" && data.path ? data.path : rel;
       clearTreeEdit();
       if (edit.kind === "create-dir") {
@@ -629,7 +511,7 @@ export function App() {
         openRelative(createdRel);
       }
     } catch (cause) {
-      setEditError(`${label(locale, fallbackKey)}: ${String((cause as Error)?.message || cause)}`);
+      if (rootDirRef.current === root) setEditError(actionError(locale, cause, fallbackKey));
     } finally {
       editBusyRef.current = false;
       setEditBusy(false);
@@ -713,7 +595,6 @@ export function App() {
     }
     if (removedKeys.size > 0) {
       const next = prev.filter((tab) => !removedKeys.has(tab.key));
-      for (const key of removedKeys) fetchSeqRef.current.delete(key);
       commitTabs(() => next);
       const active = activeKeyRef.current;
       if (active && removedKeys.has(active)) {
@@ -725,6 +606,7 @@ export function App() {
       }
     }
     folderOpenRef.current = false;
+    treeRequest.current++;
     setFolderOpenState(false);
     setTree([]);
     setTreeLoading(false);
@@ -735,15 +617,19 @@ export function App() {
   }, [clearTreeEdit, commitTabs, setActiveKey]);
 
   /** Show the folder section and merge any open tabs that live inside the new root. */
-  const refreshFolder = useCallback(async () => {
+  const refreshFolder = useCallback(async (onReconnect = false) => {
+    const seq = ++infoRequest.current;
+    try {
+      const next = await fileRequest<RootInfo>("/api/info");
+      if (seq !== infoRequest.current) return;
+      if (onReconnect && rootOfInfo(next) === rootDirRef.current) return;
+      applyInfo(next);
+    } catch { return; }
     folderOpenRef.current = true;
     setFolderOpenState(true);
     setTreeLoading(true);
-    try {
-      const response = await fetch("/api/info", { cache: "no-store" });
-      if (response.ok) applyInfo(await response.json() as RootInfo);
-    } catch { /* keep the previous root info */ }
     const entries = await loadTree();
+    if (seq !== infoRequest.current) return;
     const root = rootDirRef.current;
     const active = tabsRef.current.find((tab) => tab.key === activeKeyRef.current) ?? null;
     if (active) {
@@ -786,12 +672,13 @@ export function App() {
   // First paint: root info, tree (folder mode only), and the file to open.
   useEffect(() => {
     let cancelled = false;
+    const seq = ++infoRequest.current;
     void (async () => {
       try {
-        const response = await fetch("/api/info", { cache: "no-store" });
-        if (response.ok && !cancelled) applyInfo(await response.json() as RootInfo);
+        const data = await fileRequest<RootInfo>("/api/info");
+        if (!cancelled && seq === infoRequest.current) applyInfo(data);
       } catch { /* header falls back to the app name */ }
-      if (cancelled) return;
+      if (cancelled || seq !== infoRequest.current) return;
 
       const params = new URLSearchParams(window.location.search);
       if (!folderOpenRef.current) {
@@ -804,7 +691,7 @@ export function App() {
       }
 
       const entries = await loadTree();
-      if (cancelled) return;
+      if (cancelled || seq !== infoRequest.current) return;
       const files = collectFiles(entries);
       const stored = readStored("pi-md:last-file");
       // A desktop shell or "open file" launch asks for one specific file: /?file=<rel path>.
@@ -836,12 +723,22 @@ export function App() {
         }
       }, 250);
     };
+    // A browser root switch closes the old stream; revalidate metadata and
+    // reconcile missed disk events when EventSource reconnects.
+    let connected = false;
+    source.onopen = () => {
+      if (connected) {
+        if (!isDesktop) void refreshFolder(true);
+        onChange();
+      }
+      connected = true;
+    };
     source.addEventListener("change", onChange);
     return () => {
       if (timer) clearTimeout(timer);
       source.close();
     };
-  }, [loadTree, loadTab]);
+  }, [loadTree, loadTab, isDesktop, refreshFolder]);
 
   // Switching documents starts at the top; a live refresh of the same document keeps the place.
   useLayoutEffect(() => {
@@ -877,20 +774,74 @@ export function App() {
   if (folderOpen) {
     for (const tab of tabs) {
       const rel = relativeToRoot(tab.abs, rootDir);
-      if (rel) treeOpenFiles[rel] = { dirty: tabIsDirty(tab), saving: savingKey === tab.key };
+      if (rel && tab.conflict?.disk !== null) treeOpenFiles[rel] = { dirty: tabIsDirty(tab), saving: !!tab.saving };
     }
   }
   const openFileItems: OpenFileItem[] = tabs
-    .filter((tab) => !(folderOpen && relativeToRoot(tab.abs, rootDir)))
+    .filter((tab) => tab.conflict?.disk === null || !(folderOpen && relativeToRoot(tab.abs, rootDir)))
     .map((tab) => ({
       key: tab.key,
       name: tab.file?.name ?? getFileName(tab.abs),
       abs: tab.abs,
       dirty: tabIsDirty(tab),
-      saving: savingKey === tab.key,
+      saving: !!tab.saving,
     }));
   const closeTreeFile = (rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel)));
   const saveTreeFile = (rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel)));
+
+  async function showRecovery() {
+    const root = rootDirRef.current;
+    const records = await listDrafts(root).catch(() => { setDraftFailed(true); return []; });
+    if (root !== rootDirRef.current) return;
+    const open = new Set(tabsRef.current.map(tab => tab.id));
+    setRecovery({ root, drafts: records.filter(item => !open.has(item.key)) });
+  }
+
+  async function openDraft(key: string) {
+    const record = recovery?.drafts.find(item => item.key === key);
+    if (!record || rootDirRef.current !== record.root || !relativeToRoot(record.abs, record.root)) return;
+    const tabKey = pathKey(record.abs);
+    let file: FilePayload | null = null;
+    try {
+      file = await fileRequest<FilePayload>(`/api/file?path=${encodeURIComponent(record.abs)}`);
+    } catch (error) {
+      if (!(error instanceof FileApiError && error.status === 404)) {
+        setSaveNotice(label(locale, "md.loadFailed"));
+        return;
+      }
+    }
+    if (rootDirRef.current !== record.root) return;
+    const existing = tabsRef.current.find(tab => tab.key === tabKey);
+    if (existing && (tabIsDirty(existing) || existing.saving)) {
+      setSaveNotice(label(locale, "md.draftBusy"));
+      return;
+    }
+    const tab = recoveredTab({ id: record.key, key: tabKey, abs: record.abs, root: record.root,
+      file, draft: null, loading: false, error: null }, record);
+    if (tab.draft === null) void discardDraft(record.key).catch(() => setDraftFailed(true));
+    commitTabs(prev => [...prev.filter(item => item.key !== tabKey), tab]);
+    activateTab(tabKey);
+    setMode("source");
+  }
+
+  function discardAndReload(tab: OpenTab) {
+    const disk = tab.conflict?.disk;
+    if (!disk) { closeTab(tab.key); return; }
+    updateTab(tab.key, item => ({ ...item, draft: null, conflict: undefined, file: disk }));
+    void loadTab(tab.key, tab.abs, { silent: true });
+  }
+
+  async function saveCopy(tab: OpenTab, name: string) {
+    const root = rootDirRef.current;
+    const result = await fileRequest<{ path: string }>("/api/save-as", {
+      root, path: tab.abs, name: name.includes(".") ? name : `${name}.${tab.file?.kind === "text" ? "txt" : "md"}`, content: tab.draft,
+    });
+    if (root !== rootDirRef.current) return;
+    const current = tabsRef.current.find(item => item.id === tab.id);
+    if (current?.draft === tab.draft && current?.conflict) discardAndReload(current);
+    void loadTree();
+    openRelative(result.path);
+  }
 
   type MenuEntry = { key: string; text: string; danger?: boolean; run: () => void } | "sep";
   const menuEntries: MenuEntry[] = [];
@@ -1136,7 +1087,14 @@ export function App() {
               {` · ${formatSize(file.size)}`}
             </span>
           )}
+          {draftFailed && <span className="md-save-status" role="alert">{label(locale, "md.draftFailed")}</span>}
           {saveNotice && <span className="md-save-status" role="status">{saveNotice}</span>}
+          <button type="button" className="md-icon-btn" onClick={() => void showRecovery()} disabled={!rootDir}
+            title={label(locale, "md.recovery")} aria-label={label(locale, "md.recovery")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5M12 7v5l3 2" />
+            </svg>
+          </button>
           {file?.kind === "markdown" && (
             <div className="file-viewer-mode-switch" aria-label={t("i18n.fileViewMode")}>
               {(["preview", "source", "split"] as const).map((item) => {
@@ -1167,6 +1125,11 @@ export function App() {
             </div>
           )}
         </header>
+        {activeTab?.conflict && activeTab.draft !== null && (
+          <ConflictBar key={activeTab.id} locale={locale} draft={activeTab.draft}
+            disk={activeTab.conflict.disk === null ? null : activeTab.conflict.disk.content ?? ""}
+            onReload={() => discardAndReload(activeTab)} onSaveAs={name => saveCopy(activeTab, name)} />
+        )}
 
         <div className="md-viewer chat-content" ref={viewerRef}>
           {activeTab ? (
@@ -1181,7 +1144,7 @@ export function App() {
                 onChange={(value) => {
                   const key = activeKeyRef.current;
                   if (!key) return;
-                  updateTab(key, (tab) => ({ ...tab, draft: value }));
+                  updateTab(key, tab => editTab(tab, value));
                   setSaveNotice(null);
                 }}
                 locale={locale}
@@ -1200,6 +1163,19 @@ export function App() {
         </div>
       </main>
 
+      {recovery && <RecoveryDialog locale={locale} root={recovery.root} drafts={recovery.drafts}
+        onOpenDraft={key => void openDraft(key)}
+        onDiscardDraft={key => {
+          void discardDraft(key).then(() => setRecovery(prev => prev && ({ ...prev, drafts: prev.drafts.filter(item => item.key !== key) })))
+            .catch(() => setDraftFailed(true));
+        }}
+        onRestored={(path, isDir) => {
+          if (rootDirRef.current !== recovery.root) return;
+          void loadTree();
+          if (isDir) expandDir(path);
+          else openRelative(path);
+        }}
+        onClose={() => setRecovery(null)} />}
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       {treeEdit && (
         <EntryDialog
