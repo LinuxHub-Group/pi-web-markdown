@@ -1,0 +1,6 @@
+/* Keep scrolling on the textarea, including in the fixed-width split pane. */
+.md-editor[wrap="off"] {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}

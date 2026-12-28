@@ -1,0 +1,102 @@
+/* Leave both scroll axes on .md-viewer so useReading can restore the position. */
+.md-readonly-source {
+  display: flex;
+  box-sizing: border-box;
+  min-width: 100%;
+  margin: 0;
+  padding: 20px 0 48px;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(13px + var(--chat-font-size-offset, 0px));
+  font-weight: var(--font-mono-weight);
+  line-height: 1.65;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.md-readonly-source[data-wrap="false"] {
+  width: max-content;
+}
+
+.md-readonly-source code {
+  padding: 0 1em;
+  font: inherit;
+  user-select: text;
+}
+
+.md-readonly-source[data-wrap="true"] code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Wrapped lines share one inline flow. The zero-width markers stay with the
+   original line starts; generated numbers sit in the code's left padding. */
+.md-readonly-source .md-readonly-numbered {
+  --gutter-width: calc(4ch + 2em);
+  position: relative;
+  padding-left: calc(var(--gutter-width) + 1em);
+}
+
+.md-readonly-numbered::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 var(--gutter-width);
+  border-left: 1px solid var(--border);
+}
+
+.md-readonly-numbered [data-line] {
+  display: inline-block;
+  vertical-align: top;
+  width: 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+.md-readonly-numbered [data-line]::before {
+  content: attr(data-line);
+  position: absolute;
+  left: 0;
+  width: var(--gutter-width);
+  box-sizing: border-box;
+  padding-right: 1em;
+  text-align: right;
+  color: var(--text-dim);
+}
+
+/* One generated gutter, no text nodes to select, copy, or match in Find. */
+.md-readonly-lines {
+  position: sticky;
+  left: 0;
+  padding: 0 1em;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-dim);
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+}
+
+.md-readonly-lines::before {
+  content: attr(data-lines);
+}
+
+.md-readonly-source :is([data-token~="comment"], [data-token~="prolog"], [data-token~="doctype"]) {
+  color: var(--text-dim);
+}
+
+.md-readonly-source :is([data-token~="keyword"], [data-token~="tag"], [data-token~="property"], [data-token~="selector"], [data-token~="builtin"]) {
+  color: var(--accent);
+}
+
+.md-readonly-source :is([data-token~="function"], [data-token~="class-name"], [data-token~="attr-name"], [data-token~="number"]) {
+  color: var(--warning);
+}
+
+.md-readonly-source :is([data-token~="string"], [data-token~="char"], [data-token~="attr-value"], [data-token~="regex"], [data-token~="inserted"]) {
+  color: var(--success);
+}
+
+.md-readonly-source :is([data-token~="boolean"], [data-token~="constant"], [data-token~="deleted"]) {
+  color: var(--danger);
+}

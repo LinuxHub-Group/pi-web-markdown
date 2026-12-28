@@ -18,7 +18,7 @@
     "test": "npm run test:paste && npm run test:documents && npm run test:reading && npm run test:api",
     "test:reading": "node --test tests/reading.test.mjs tests/preview.test.mjs",
     "test:documents": "node --test tests/documents.test.mjs tests/notes.test.mjs",
-    "test:paste": "node --test tests/markdown-paste.test.mjs",
+    "test:paste": "node --test tests/markdown-paste.test.mjs tests/indent.test.mjs",
     "test:api": "node --test tests/api/suite.mjs",
     "fixtures:reading": "node scripts/reading-fixtures.mjs",
     "bench:reading": "node scripts/bench-reading.mjs",

@@ -1,10 +1,12 @@
-import { type MouseEvent, type ReactNode, useMemo } from "react";
+import { type MouseEvent, type ReactNode, useMemo, useRef } from "react";
 import { useBlobUrl, useEditorInput, type AttachmentProps } from "@/hooks/useAttachments";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
 import { PlantUmlBlock } from "./PlantUmlBlock";
+import { ReadOnlySource } from "./ReadOnlySource";
 import { label } from "@/lib/ui-labels";
+import { applyIndent, detectIndentUnit, indentShortcut } from "@/lib/indent";
 import { encodeFilePathForApi, getFileDirectory } from "@/lib/file-paths";
 import { resolveLocalFileHref, resolveReaderFileLink, shouldOpenLocalFileInApp } from "@/lib/file-links";
 import {
@@ -18,6 +20,7 @@ import { isPlantUmlLang } from "@/lib/plantuml";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import type { FilePayload } from "@/types";
 import type { DraftAsset } from "@/lib/attachments";
+import "@/styles/editor.css";
 
 interface ViewerProps extends AttachmentProps {
   file: FilePayload;
@@ -25,6 +28,7 @@ interface ViewerProps extends AttachmentProps {
   /** Current text: the saved content, or the unsaved draft while editing. */
   content: string;
   editable: boolean;
+  wrapLines?: boolean;
   /** Absolute path of the reader's root folder; local links are confined to it. */
   rootDir: string;
   onOpenFile: (target: string) => void;
@@ -126,8 +130,12 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile, assets }: ViewerP
 }
 
 function SourceEditor(props: ViewerProps) {
-  const { content, editable, file, locale } = props;
+  const { content, editable, file, locale, wrapLines = true } = props;
   const markdown = file.kind === "markdown";
+  const tabReleased = useRef(false);
+  // Sample the draft on first Tab (including pasted code), not every keystroke.
+  // Keep the unit stable across repeated indentation until the baseline changes.
+  const indent = useRef<{ version?: string; unit: string } | null>(null);
   const { ref, change, composing, plainPaste, onPaste, onDragOver, onDrop } = useEditorInput(props, markdown);
   return (
     <div className="md-editor-wrap">
@@ -140,8 +148,22 @@ function SourceEditor(props: ViewerProps) {
         onChange={(event) => change(event.target.value)}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; }}
+        onFocus={() => { tabReleased.current = false; }}
         onKeyDown={(event) => {
           plainPaste.current = (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v";
+          const editor = event.currentTarget;
+          if (editor.readOnly || !markdown) return;
+          const action = indentShortcut(event.nativeEvent, composing.current, tabReleased.current);
+          if (!action) return;
+          event.preventDefault();
+          if (action === "release") {
+            tabReleased.current = true;
+            return;
+          }
+          if (!indent.current || indent.current.version !== file.version) {
+            indent.current = { version: file.version, unit: detectIndentUnit(editor.value) };
+          }
+          applyIndent(editor, indent.current.unit, action === "outdent", change);
         }}
         onKeyUp={() => { plainPaste.current = false; }}
         onBlur={() => { plainPaste.current = false; composing.current = false; }}
@@ -152,7 +174,7 @@ function SourceEditor(props: ViewerProps) {
         autoCapitalize="off"
         autoCorrect="off"
         autoComplete="off"
-        wrap="soft"
+        wrap={wrapLines ? "soft" : "off"}
         dir="auto"
         aria-label={label(locale, "md.editorLabel")}
       />
@@ -169,6 +191,7 @@ export function Viewer(props: ViewerProps) {
   );
 
   if (file.kind === "markdown") {
+    if (!props.editable) return <MarkdownPreview {...props} />;
     if (mode === "source") return editor;
     if (mode === "split") {
       return (
@@ -184,7 +207,7 @@ export function Viewer(props: ViewerProps) {
   }
 
   if (file.kind === "text") {
-    return editor;
+    return <ReadOnlySource content={props.content} language={file.language} wrapLines={props.wrapLines} />;
   }
 
   if (file.kind === "image") {
