@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { getFileIcon } from "./FileIcons";
 import { label } from "@/lib/ui-labels";
 
-/** Save ("M" → floppy on hover) and close ("x") controls shared by the open-files list and file tree rows. */
-export function TabActions({ dirty, saving, onSave, onClose, locale }: {
+export interface TabStatus {
   dirty: boolean;
-  saving: boolean;
+  canSave: boolean;
+}
+
+/** Save ("M" → floppy on hover) and close ("x") controls shared by the open-files list and file tree rows. */
+export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatus & {
   onSave: () => void;
   onClose: () => void;
   locale: string;
@@ -15,7 +18,7 @@ export function TabActions({ dirty, saving, onSave, onClose, locale }: {
   useEffect(() => {
     if (!dirty) setConfirming(false);
   }, [dirty]);
-  const saveTitle = label(locale, "md.saveFile");
+  const saveTitle = label(locale, canSave ? "md.saveFile" : "md.unsaved");
   const closeTitle = label(locale, "md.closeFile");
   if (dirty && confirming) {
     return (
@@ -57,9 +60,9 @@ export function TabActions({ dirty, saving, onSave, onClose, locale }: {
         <button
           type="button"
           className="md-tab-action md-tab-save"
-          title={`${saveTitle} (Ctrl+S)`}
+          title={canSave ? `${saveTitle} (Ctrl+S)` : saveTitle}
           aria-label={saveTitle}
-          disabled={saving}
+          disabled={!canSave}
           onClick={(event) => {
             event.stopPropagation();
             onSave();
@@ -100,12 +103,10 @@ export function TabActions({ dirty, saving, onSave, onClose, locale }: {
   );
 }
 
-export interface OpenFileItem {
+export interface OpenFileItem extends TabStatus {
   key: string;
   name: string;
   abs: string;
-  dirty: boolean;
-  saving: boolean;
 }
 
 interface OpenFilesProps {
@@ -150,7 +151,7 @@ export function OpenFiles({ files, activeKey, onActivate, onClose, onSave, local
             <span className="md-tree-name">{item.name}</span>
             <TabActions
               dirty={item.dirty}
-              saving={item.saving}
+              canSave={item.canSave}
               onSave={() => onSave(item.key)}
               onClose={() => onClose(item.key)}
               locale={locale}

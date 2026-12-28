@@ -333,6 +333,14 @@
   outline: none;
 }
 
+.md-ctx-item kbd {
+  margin-left: auto;
+  padding-left: 18px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
 .md-ctx-item.is-danger {
   color: var(--danger);
 }
@@ -402,6 +410,32 @@
   font-size: 13px;
   outline: none;
 }
+
+.md-note-name {
+  position: relative;
+}
+
+.md-note-name .md-confirm-input {
+  padding-right: 50px;
+}
+
+#md-note-suffix {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  height: 30px;
+  line-height: 30px;
+  border-left: 1px solid var(--border);
+  border-radius: 0 4px 4px 0;
+  padding: 0 9px;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+#md-note-suffix.is-typed { visibility: hidden; }
 
 .md-confirm-input:focus {
   border-color: var(--accent);
@@ -699,13 +733,13 @@
   display: none;
 }
 
-.md-open-row .md-tab-save:hover .md-tab-m,
-.md-tree-row .md-tab-save:hover .md-tab-m {
+.md-open-row .md-tab-save:enabled:hover .md-tab-m,
+.md-tree-row .md-tab-save:enabled:hover .md-tab-m {
   display: none;
 }
 
-.md-open-row .md-tab-save:hover .md-tab-save-icon,
-.md-tree-row .md-tab-save:hover .md-tab-save-icon {
+.md-open-row .md-tab-save:enabled:hover .md-tab-save-icon,
+.md-tree-row .md-tab-save:enabled:hover .md-tab-save-icon {
   display: block;
 }
 
@@ -803,6 +837,7 @@
 
 /* ---------- main column ---------- */
 .md-main {
+  container-type: inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -812,6 +847,7 @@
 }
 
 .md-topbar {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -832,8 +868,73 @@
   font-size: 12px;
 }
 
-.md-topbar-path strong {
+.md-readonly-label {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
+  gap: 3px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.md-watch-dot {
+  flex: 0 0 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.md-watch-dot.is-live {
+  background: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 12%, transparent);
+}
+
+.md-topbar .file-viewer-mode-switch { flex-shrink: 0; }
+.md-topbar .file-viewer-mode-button {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.md-topbar .file-viewer-mode-button[aria-pressed="true"],
+.md-wrap-toggle[aria-pressed="true"] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.md-save-slot { flex-shrink: 0; }
+.md-save-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  padding: 0 9px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.md-save-button:enabled:hover { filter: brightness(1.08); }
+.md-save-button:disabled {
+  color: var(--text-dim);
+  background: transparent;
+  border-color: var(--border);
+  pointer-events: none;
+}
+.md-save-button.is-saved { color: var(--success); }
+
+.md-topbar .file-viewer-mode-button:disabled {
+  opacity: .5;
+  pointer-events: none;
+}
+
+.md-topbar-path strong {
+  min-width: 0;
   max-width: 70%;
   overflow: hidden;
   color: var(--text);
@@ -957,17 +1058,29 @@
 }
 
 .md-save-status {
-  color: var(--text-dim);
-  font-size: 11px;
-  max-width: 32ch;
-  line-height: 1.25;
+  padding: 5px 12px;
+  color: var(--warning);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 960px) {
+@container (max-width: 780px) {
   .md-topbar { gap: 4px; padding: 0 6px; }
-  .md-topbar-meta { display: none; }
-  .md-save-status { max-width: 18ch; }
+  .md-topbar-meta, .md-topbar-dir { display: none; }
+  .md-topbar-path strong { max-width: 100%; }
+}
+
+@container (max-width: 590px) {
+  .md-topbar { height: auto; flex-wrap: wrap; padding-block: 4px; }
+  .md-topbar-path { flex-basis: calc(100% - 104px); }
+  .md-recovery-button { margin-left: auto; }
+  .md-topbar .file-viewer-mode-button { padding-inline: 5px; }
+}
+
+@container (max-width: 410px) {
+  .md-save-button { padding: 0 5px; }
+  .md-save-button span, .md-readonly-label span { display: none; }
 }
 
 /* ---------- source editor & split view ---------- */

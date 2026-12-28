@@ -32,6 +32,7 @@ export function EntryDialog({
     : edit.kind === "create-dir" ? "md.menuNewFolder" : "md.menuNewFile";
   const submitKey = edit.kind === "rename" ? "md.menuRename" : "md.create";
   const selectStem = edit.kind === "rename" && edit.type === "file";
+  const newNote = edit.kind === "create-file";
 
   useEffect(() => {
     const input = inputRef.current;
@@ -80,27 +81,31 @@ export function EntryDialog({
             {label(locale, "md.location")}: <span>{location}</span>
           </div>
         )}
-        <input
-          ref={inputRef}
-          className={`md-confirm-input${error ? " is-error" : ""}`}
-          value={value}
-          placeholder={label(locale, "md.namePlaceholder")}
-          aria-label={label(locale, "md.namePlaceholder")}
-          aria-invalid={error ? true : undefined}
-          disabled={busy}
-          spellCheck={false}
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === "Enter") {
-              event.preventDefault();
-              if (!busy) onSubmit();
-            }
-          }}
-        />
+        <div className={newNote ? "md-note-name" : undefined}>
+          <input
+            ref={inputRef}
+            className={`md-confirm-input${error ? " is-error" : ""}`}
+            value={value}
+            placeholder={label(locale, "md.namePlaceholder")}
+            aria-label={label(locale, "md.namePlaceholder")}
+            aria-describedby={newNote ? "md-note-suffix" : undefined}
+            aria-invalid={error ? true : undefined}
+            disabled={busy}
+            spellCheck={false}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (!busy) onSubmit();
+              }
+            }}
+          />
+          {newNote && <span id="md-note-suffix" className={/\.md$/i.test(value.trim()) ? "is-typed" : undefined}>.md</span>}
+        </div>
         {error && <p className="md-confirm-error" role="alert">{error}</p>}
         <div className="md-confirm-actions">
           <button

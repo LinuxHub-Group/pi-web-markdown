@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useReading } from "@/hooks/useReading";
+import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
 import { copyText } from "@/lib/clipboard";
+import { NoteActions } from "@/components/NoteActions";
 import { assetPayload } from "@/lib/attachments";
 import { Outline } from "@/components/Outline";
 import { SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
-import { editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
+import { canSaveTab, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
 import { discardDraft, listDrafts, type Draft } from "@/lib/drafts";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { ConflictBar, RecoveryDialog } from "@/components/RecoveryDialog";
@@ -14,7 +16,7 @@ import { label } from "@/lib/ui-labels";
 import { DeleteDialog } from "@/components/DeleteDialog";
 import { EntryDialog } from "@/components/EntryDialog";
 import { FilePanel } from "@/components/FilePanel";
-import { OpenFiles, type OpenFileItem } from "@/components/OpenFiles";
+import { OpenFiles, type OpenFileItem, type TabStatus } from "@/components/OpenFiles";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
 import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
@@ -177,6 +179,8 @@ export function App() {
   const [activeKey, setActiveKeyState] = useState<string | null>(null);
   const activeKeyRef = useRef<string | null>(null);
 
+  const [temporaryMode, setTemporaryMode] = useState<ViewMode | null>(null);
+  const focusNewNote = useRef<string | null>(null);
   const [mode, setMode] = useState<ViewMode>(() => {
     const stored = readStored("pi-md:mode");
     return stored === "source" || stored === "split" ? stored : "preview";
@@ -187,6 +191,7 @@ export function App() {
   const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
   const reveal = (window as Window & { __PI_MD_REVEAL__?: (root: string, path: string) => Promise<boolean> }).__PI_MD_REVEAL__;
   const viewerRef = useRef<HTMLDivElement>(null);
+  const [watching, setWatching] = useState(false);
 
   useEffect(() => { writeStored("pi-md:mode", mode); }, [mode]);
   useEffect(() => { writeStored("pi-md:sidebar", sidebarOpen ? "1" : "0"); }, [sidebarOpen]);
@@ -211,9 +216,14 @@ export function App() {
   }, []);
 
   const setActiveKey = useCallback((key: string | null) => {
+    if (activeKeyRef.current !== key) {
+      setTemporaryMode(null);
+      focusNewNote.current = null;
+      setSaveNotice(null);
+    }
     activeKeyRef.current = key;
     setActiveKeyState(key);
-  }, []);
+  }, [setSaveNotice]);
 
   const expandAncestors = useCallback((relPath: string) => {
     const parts = relPath.split("/");
@@ -275,6 +285,7 @@ export function App() {
 
   const startCreate = useCallback((kind: "create-file" | "create-dir", parent: string) => {
     setCtxMenu(null);
+    setPanel("files");
     setFilter("");
     if (parent) expandDir(parent);
     const edit: TreeEdit = { kind, parent };
@@ -421,8 +432,20 @@ export function App() {
   const activeTab = tabs.find((tab) => tab.key === activeKey) ?? null;
   const file = activeTab?.file ?? null;
   const currentText = activeTab?.draft ?? file?.content ?? "";
+  const editable = editableNote(file);
+  const wrapLines = activeTab?.wrapLines ?? wrapsByDefault(file);
+  const viewMode = documentMode(file, temporaryMode ?? mode);
   const reading = useReading({ viewerRef, abs: activeTab?.abs ?? "", root: folderOpen ? rootDir : "",
-    content: currentText, mode: file?.kind === "markdown" ? mode : "source", ready: !!file, openAbs });
+    content: currentText, mode: viewMode, ready: !!file, openAbs });
+
+  // Wait for this exact placeholder to resolve, never for an unrelated tab or SSE update.
+  useEffect(() => {
+    if (!activeKey || focusNewNote.current !== activeKey || !file) return;
+    focusNewNote.current = null;
+    if (editable && !document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) {
+      viewerRef.current?.querySelector<HTMLTextAreaElement>("textarea.md-editor")?.focus();
+    }
+  }, [activeKey, editable, file]);
   const renameVisit = reading.rename;
 
   const openRelative = useCallback((rel: string) => {
@@ -491,8 +514,13 @@ export function App() {
   const commitTreeEdit = useCallback(async (): Promise<void> => {
     const edit = treeEditRef.current;
     if (!edit || editBusyRef.current) return;
-    const name = editValueRef.current.trim();
-    if (!name) { setEditError(label(localeRef.current, "md.invalidName")); return; }
+    const input = editValueRef.current.trim();
+    const name = edit.kind === "create-file" ? noteName(input) : input;
+    if (!name || /[\\/]/.test(name)) { setEditError(label(localeRef.current, "md.invalidName")); return; }
+    if (edit.kind === "rename" && edit.type === "file" && /\.md$/i.test(name) !== /\.md$/i.test(edit.name)) {
+      setEditError(label(localeRef.current, "md.renameNoteType"));
+      return;
+    }
     if (edit.kind === "rename" && name === edit.name) { clearTreeEdit(); return; }
     editBusyRef.current = true;
     setEditBusy(true);
@@ -542,8 +570,10 @@ export function App() {
         await loadTree();
       } else {
         expandDir(createdRel.slice(0, Math.max(0, createdRel.lastIndexOf("/"))));
-        await loadTree();
         openRelative(createdRel);
+        focusNewNote.current = pathKey(joinFilePath(root, createdRel));
+        setTemporaryMode("split");
+        void loadTree();
       }
     } catch (cause) {
       if (rootDirRef.current === root) setEditError(actionError(locale, cause, fallbackKey));
@@ -597,19 +627,26 @@ export function App() {
     };
   }, [ctxMenu]);
 
-  // Ctrl/Cmd+S saves the active draft (source and split modes).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "s") return;
-      const tab = tabsRef.current.find((item) => item.key === activeKeyRef.current);
-      const current = tab?.file;
-      if (!tab || !current || (current.kind !== "markdown" && current.kind !== "text")) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      const create = creationShortcut(event);
+      if (!create && (event.shiftKey || event.key.toLowerCase() !== "s")) return;
       event.preventDefault();
-      void saveTab(tab.key);
+      if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
+      const tab = tabsRef.current.find(item => item.key === activeKeyRef.current);
+      if (create) {
+        const root = rootDirRef.current;
+        if (event.repeat || !folderOpenRef.current || !root || editBusyRef.current) return;
+        const rel = tab && relativeToRoot(tab.abs, root);
+        startCreate(create, rel?.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
+      } else if (tab && editableNote(tab.file)) {
+        void saveTab(tab.key);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [saveTab]);
+  }, [saveTab, startCreate]);
 
   const anyDirty = tabs.some(tabIsDirty);
 
@@ -784,7 +821,9 @@ export function App() {
     // A browser root switch closes the old stream; revalidate metadata and
     // reconcile missed disk events when EventSource reconnects.
     let connected = false;
+    source.onerror = () => setWatching(false);
     source.onopen = () => {
+      setWatching(true);
       if (connected) {
         if (!isDesktop) void refreshFolder(true);
         onChange();
@@ -794,6 +833,7 @@ export function App() {
     source.addEventListener("change", onChange);
     return () => {
       if (timer) clearTimeout(timer);
+      source.onopen = source.onerror = null;
       source.close();
     };
   }, [loadTree, loadTab, isDesktop, refreshFolder]);
@@ -816,7 +856,9 @@ export function App() {
     return () => window.removeEventListener("keydown", navigate);
   }, [reading, folderOpen, settingsOpen, deleteTarget, recovery, treeEdit]);
 
-  const editable = !!file && (file.kind === "markdown" || file.kind === "text") && file.content != null;
+  const readOnlyHint = label(locale, readOnlyMessage(file));
+  const watchable = typeof EventSource !== "undefined" && !!file && !!relativeToRoot(file.abs, rootDir);
+  const watchHint = label(locale, !watchable ? "md.unwatched" : watching ? "md.watching" : "md.reconnecting");
   const lineCount = file && file.content != null && (file.kind === "markdown" || file.kind === "text")
     ? currentText.split("\n").length
     : null;
@@ -837,11 +879,14 @@ export function App() {
 
   // Tabs inside the open folder are represented by their row in the file tree;
   // the "open files" section only lists tabs from outside the folder.
-  const treeOpenFiles: Record<string, { dirty: boolean; saving: boolean }> = {};
+  const tabStatus = (tab: OpenTab): TabStatus => ({
+    dirty: tabIsDirty(tab), canSave: canSaveTab(tab),
+  });
+  const treeOpenFiles: Record<string, TabStatus> = {};
   if (folderOpen) {
     for (const tab of tabs) {
       const rel = relativeToRoot(tab.abs, rootDir);
-      if (rel && tab.conflict?.disk !== null) treeOpenFiles[rel] = { dirty: tabIsDirty(tab), saving: !!tab.saving };
+      if (rel && tab.conflict?.disk !== null) treeOpenFiles[rel] = tabStatus(tab);
     }
   }
   const openFileItems: OpenFileItem[] = tabs
@@ -850,8 +895,7 @@ export function App() {
       key: tab.key,
       name: tab.file?.name ?? getFileName(tab.abs),
       abs: tab.abs,
-      dirty: tabIsDirty(tab),
-      saving: !!tab.saving,
+      ...tabStatus(tab),
     }));
   const closeTreeFile = (rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel)));
   const saveTreeFile = (rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel)));
@@ -888,7 +932,7 @@ export function App() {
     if (tab.draft === null) void discardDraft(record.key).catch(() => setDraftFailed(true));
     commitTabs(prev => [...prev.filter(item => item.key !== tabKey), tab]);
     activateTab(tabKey);
-    setMode("source");
+    setTemporaryMode("source");
   }
 
   function discardAndReload(tab: OpenTab) {
@@ -913,17 +957,17 @@ export function App() {
     openRelative(result.path);
   }
 
-  type MenuEntry = { key: string; text: string; danger?: boolean; run: () => void } | "sep";
+  type MenuEntry = { key: string; text: string; shortcut?: string; danger?: boolean; run: () => void } | "sep";
   const menuEntries: MenuEntry[] = [];
   if (ctxMenu) {
     const target = ctxMenu.target;
     const newFile = (parent: string): MenuEntry => ({
-      key: "new-file",
+      key: "new-file", shortcut: "Ctrl+N",
       text: label(locale, "md.menuNewFile"),
       run: () => startCreate("create-file", parent),
     });
     const newDir = (parent: string): MenuEntry => ({
-      key: "new-dir",
+      key: "new-dir", shortcut: "Ctrl+Shift+N",
       text: label(locale, "md.menuNewFolder"),
       run: () => startCreate("create-dir", parent),
     });
@@ -1047,7 +1091,7 @@ export function App() {
               if (rootDirRef.current === rootDir) reading.jump(joinFilePath(rootDir, path), line, query);
             }} />
         ) : panel === "outline" ? (
-          <Outline locale={locale} headings={reading.headings} onClose={() => setPanel("files")}
+          <Outline locale={locale} headings={reading.getHeadings()} onClose={() => setPanel("files")}
             onSelect={line => reading.jump(activeTab?.abs ?? "", line)} />
         ) : <>
         <div className="md-search">
@@ -1178,6 +1222,12 @@ export function App() {
             {file ? (
               <>
                 <strong title={file.abs}>{file.name}</strong>
+                {!editable && <span className="md-readonly-label" title={readOnlyHint}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <rect x="4" y="10" width="16" height="11" rx="2" /><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3" />
+                  </svg>
+                  <span>{label(locale, "md.readOnly")}</span>
+                </span>}
                 {activeTab && tabIsDirty(activeTab) && (
                   <span className="md-dirty-dot" title={label(locale, "md.unsaved")} aria-label={label(locale, "md.unsaved")} />
                 )}
@@ -1194,46 +1244,28 @@ export function App() {
               {` · ${formatSize(file.size)}`}
             </span>
           )}
-          {draftFailed && <span className="md-save-status" role="alert">{label(locale, "md.draftFailed")}</span>}
-          {saveNotice && <span className="md-save-status" role="status">{saveNotice}</span>}
-          <button type="button" className="md-icon-btn" onClick={() => void showRecovery()} disabled={!rootDir}
+          {file && <span className={`md-watch-dot${watchable && watching ? " is-live" : ""}`}
+            role="img" aria-label={watchHint} title={watchHint} />}
+          <button type="button" className="md-icon-btn md-recovery-button" onClick={() => void showRecovery()} disabled={!rootDir}
             title={label(locale, "md.recovery")} aria-label={label(locale, "md.recovery")}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5M12 7v5l3 2" />
             </svg>
           </button>
-          {file?.kind === "markdown" && (
-            <div className="file-viewer-mode-switch" aria-label={t("i18n.fileViewMode")}>
-              {(["preview", "source", "split"] as const).map((item) => {
-                const active = mode === item;
-                const text = item === "preview"
-                  ? t("i18n.preview")
-                  : item === "source"
-                    ? t("i18n.source")
-                    : label(locale, "md.splitMode");
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setMode(item)}
-                    aria-pressed={active}
-                    className="file-viewer-mode-button"
-                    title={item === "split" ? label(locale, "md.splitModeHint")
-                      : item === "source" ? label(locale, "md.sourceModeHint") : undefined}
-                    style={{
-                      background: active ? "var(--bg-selected)" : "transparent",
-                      color: active ? "var(--text)" : "var(--text-muted)",
-                    }}
-                  >
-                    {text}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {activeTab && file && <NoteActions key={activeTab.id} locale={locale} tab={activeTab} mode={viewMode}
+            viewerRef={viewerRef} previewLabel={t("i18n.preview")} getHeadings={reading.getHeadings}
+            onJump={line => reading.jump(activeTab.abs, line)}
+            wrapLines={wrapLines} onWrap={() => updateTab(activeTab.key, tab => ({ ...tab, wrapLines: !wrapLines }))}
+            onMode={item => { setTemporaryMode(null); setMode(item); }} onSave={() => void saveTab(activeTab.key)} />}
         </header>
+        {draftFailed && <div className="md-save-status" role="alert">{label(locale, "md.draftFailed")}</div>}
+        {saveNotice && <div className="md-save-status" role="status">{saveNotice}</div>}
+        {activeTab?.saveFeedback?.saved === false && !activeTab.conflict && (
+          <div className="md-save-status" role="alert">{activeTab.saveFeedback.message}</div>
+        )}
         {activeTab?.conflict && activeTab.draft !== null && (
           <ConflictBar key={activeTab.id} locale={locale} draft={activeTab.draft}
+            readOnly={!editable && (activeTab.conflict.disk !== null || !/\.md$/i.test(activeTab.abs))}
             disk={activeTab.conflict.disk === null ? null : activeTab.conflict.disk.content ?? ""}
             onReload={() => discardAndReload(activeTab)} onSaveAs={name => saveCopy(activeTab, name)} />
         )}
@@ -1247,16 +1279,18 @@ export function App() {
                 key={activeTab.id}
                 documentId={activeTab.id}
                 assets={activeTab.assets}
-                allowAssets={!!activeRelPath && (activeTab.root === rootDir || !activeTab.assets?.length)}
+                allowAssets={editable && !!activeRelPath && (activeTab.root === rootDir || !activeTab.assets?.length)}
                 onAssetError={key => setSaveNotice(label(locale, key))}
                 file={file}
-                mode={file.kind === "markdown" ? mode : "source"}
+                mode={viewMode}
+                wrapLines={wrapLines}
                 content={currentText}
                 editable={editable}
                 rootDir={activeRootDir}
                 onOpenFile={openAbsolute}
                 onChange={(value, assets) => {
-                  updateTab(activeTab.key, tab => tab.id !== activeTab.id ? tab : editTab(assets ? { ...tab, assets, root: rootDir } : tab, value));
+                  if (!editable) return;
+                  updateTab(activeTab.key, tab => tab.id !== activeTab.id || !editableNote(tab.file) ? tab : editTab(assets ? { ...tab, assets, root: rootDir } : tab, value));
                   setSaveNotice(null);
                 }}
                 locale={locale}
@@ -1340,6 +1374,7 @@ export function App() {
                 }}
               >
                 {entry.text}
+                {entry.shortcut && <kbd>{entry.shortcut}</kbd>}
               </button>
             )
           ))}

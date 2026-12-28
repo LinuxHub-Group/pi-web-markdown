@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { FolderIcon, getFileIcon } from "./FileIcons";
-import { TabActions } from "./OpenFiles";
+import { TabActions, type TabStatus } from "./OpenFiles";
 import { label } from "@/lib/ui-labels";
 import type { TreeMenuTarget, TreeNode } from "@/types";
 
@@ -18,7 +18,7 @@ interface FilePanelProps {
   /** Name of the open folder, rendered as the top row of the tree. */
   rootName: string;
   /** Opened tabs that live inside this folder, keyed by path relative to the root. */
-  openFiles: Record<string, { dirty: boolean; saving: boolean }>;
+  openFiles: Record<string, TabStatus>;
   onClose: (path: string) => void;
   onSave: (path: string) => void;
   /** Right-click on a row (or blank tree area) opens the context menu. */
@@ -86,7 +86,7 @@ function TreeRows({
   onToggle: (path: string) => void;
   activePath: string | null;
   onOpen: (path: string) => void;
-  openFiles: Record<string, { dirty: boolean; saving: boolean }>;
+  openFiles: Record<string, TabStatus>;
   onClose: (path: string) => void;
   onSave: (path: string) => void;
   locale: string;
@@ -172,7 +172,7 @@ function TreeRows({
             {opened && (
               <TabActions
                 dirty={opened.dirty}
-                saving={opened.saving}
+                canSave={opened.canSave}
                 onSave={() => onSave(node.path)}
                 onClose={() => onClose(node.path)}
                 locale={locale}

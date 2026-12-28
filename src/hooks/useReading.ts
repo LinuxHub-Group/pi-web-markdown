@@ -134,7 +134,7 @@ export function useReading({ viewerRef, abs, root, content, mode, ready, openAbs
 
   return {
     ...flags,
-    get headings() { return outline(); },
+    getHeadings: outline,
     back() { if (history.canBack) navigate(() => history.move("back")); },
     forward() { if (history.canForward) navigate(() => history.move("forward")); },
     jump(path: string, line: number, query?: string) {
