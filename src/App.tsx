@@ -75,6 +75,11 @@ function formatSize(bytes: number): string {
 function actionError(locale: string, cause: unknown, fallbackKey: string): string {
   const code = cause instanceof FileApiError ? cause.code : "";
   const prefix = label(locale, fallbackKey);
+  if (code === "trash_retained" && cause instanceof FileApiError) {
+    return label(locale, "md.trashRetained").replace("{folder}", `pi-md-recover-${cause.recoveryId}`);
+  }
+  if (code === "trash_changed") return label(locale, "md.trashChanged");
+  if (code === "storage_full") return label(locale, "md.trashNoSpace");
   if (code === "exists") return `${prefix}: ${label(locale, "md.nameExists")}`;
   if (code === "invalid_name" || code === "invalid_parent") return `${prefix}: ${label(locale, "md.invalidName")}`;
   if (code === "forbidden") return `${prefix}: ${label(locale, "md.forbidden")}`;
@@ -310,10 +315,10 @@ export function App() {
   async function confirmDelete() {
     if (!deleteTarget || deleteBusy) return;
     const target = deleteTarget;
+    const origin = rootDirRef.current;
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      const origin = rootDirRef.current;
       await fileRequest("/api/delete", { path: target.path, root: origin });
       if (origin !== rootDirRef.current) return;
       reading.forget(joinFilePath(origin, target.path));
@@ -359,6 +364,8 @@ export function App() {
       setDeleteTarget(null);
       await loadTree();
     } catch (cause) {
+      if (origin !== rootDirRef.current) return;
+      if (cause instanceof FileApiError && cause.code === "trash_retained") void loadTree();
       setDeleteError(actionError(localeRef.current, cause, "md.deleteFailed"));
     } finally {
       setDeleteBusy(false);
@@ -864,7 +871,7 @@ export function App() {
     if (payload.assets && (root !== tab.root || !folderOpenRef.current)) throw new Error(label(locale, "md.assetFolder"));
     const result = await fileRequest<{ path: string }>("/api/save-as", {
       ...payload,
-      root, path: tab.abs, name: name.includes(".") ? name : `${name}.${tab.file?.kind === "text" ? "txt" : "md"}`, content: tab.draft,
+      root, path: tab.abs, name, content: tab.draft,
     });
     if (root !== rootDirRef.current) return;
     const current = tabsRef.current.find(item => item.id === tab.id);

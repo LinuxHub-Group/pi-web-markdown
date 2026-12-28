@@ -1,11 +1,13 @@
 export class FileApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly recoveryId?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, recoveryId?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.recoveryId = recoveryId;
   }
 }
 
@@ -18,7 +20,7 @@ export async function fileRequest<T>(endpoint: string, body?: object, signal?: A
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
-    throw new FileApiError(response.status, data?.code ?? "", data?.error ?? `HTTP ${response.status}`);
+    throw new FileApiError(response.status, data?.code ?? "", data?.error ?? `HTTP ${response.status}`, data?.recoveryId);
   }
   return data as T;
 }

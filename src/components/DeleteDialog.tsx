@@ -79,9 +79,9 @@ export function DeleteDialog({
             type="button"
             className="md-confirm-btn is-danger"
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || !!error}
           >
-            {label(locale, "md.delete")}
+            {label(locale, busy ? "md.trashing" : "md.delete")}
           </button>
         </div>
       </div>
