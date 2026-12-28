@@ -4,6 +4,7 @@ mod attachments;
 pub mod dropped;
 mod recovery;
 mod search;
+mod text_format;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -811,6 +812,14 @@ fn canonical_inside(allowed: &[PathBuf], root: &Path, input: &str) -> Result<Pat
     Ok(real)
 }
 
+// Rendering/search accept more formats. Editing requires an actual extension,
+// not the fallback used by ext_of_name for extensionless names such as "md".
+fn is_md_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
 async fn api_read_file(
     State(state): State<Arc<ServerState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -855,50 +864,76 @@ async fn api_read_file(
         "size": size,
         "mtime": mtime,
         "language": language_of(&name),
+        "editable": false,
     });
 
-    let with_kind = |kind: &str| -> Response {
+    let with_kind = |kind: &str, reason: &str| -> Response {
         let mut payload = base.clone();
-        if let Value::Object(ref mut map) = payload {
-            map.insert("kind".to_string(), Value::String(kind.to_string()));
-        }
+        payload["kind"] = json!(kind);
+        payload["readOnlyReason"] = json!(reason);
         json_response(StatusCode::OK, payload)
     };
 
     if is_image_ext(&ext) {
-        return with_kind("image");
+        return with_kind("image", "extension");
     }
     if is_audio_ext(&ext) {
-        return with_kind("audio");
+        return with_kind("audio", "extension");
     }
     if is_video_ext(&ext) {
-        return with_kind("video");
+        return with_kind("video", "extension");
     }
     if ext == "pdf" {
-        return with_kind("pdf");
+        return with_kind("pdf", "extension");
     }
     if size > MAX_TEXT_BYTES as u64 {
-        return with_kind("toolarge");
+        return with_kind("toolarge", "size");
     }
-    let buf = match tokio::fs::read(&real).await {
-        Ok(buf) => buf,
-        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file"),
+    // Match baseline's effective access check (including ACLs), without
+    // creating or truncating anything. Read-only notes still have a preview.
+    let is_note = is_md_path(&real);
+    let mut writable = is_note && !meta.permissions().readonly();
+    let mut file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(writable)
+        .open(&real)
+        .await;
+    if writable && file.is_err() {
+        writable = false;
+        file = tokio::fs::File::open(&real).await;
+    }
+    let Ok(file) = file else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file");
     };
-    if is_probably_binary(&buf) {
-        return with_kind("binary");
+    let mut buf = Vec::with_capacity(size as usize);
+    let mut limited = file.take(MAX_TEXT_BYTES as u64 + 1);
+    if limited.read_to_end(&mut buf).await.is_err() {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file");
     }
+    if buf.len() > MAX_TEXT_BYTES {
+        return with_kind("toolarge", "size");
+    }
+    let raw = match text_format::plain_text(&buf) {
+        Ok(text) => text,
+        Err(reason) => return with_kind("binary", reason),
+    };
+    let (content, reason) = if !is_note {
+        (raw.to_owned(), Some("extension"))
+    } else if let Some(note) = text_format::Note::parse(raw) {
+        (note.editor_text(), (!writable).then_some("access"))
+    } else {
+        // Keep the original line endings available for read-only inspection.
+        (raw.to_owned(), Some("lineEndings"))
+    };
     let mut payload = base;
-    if let Value::Object(ref mut map) = payload {
-        map.insert(
-            "kind".to_string(),
-            Value::String(if is_markdown_ext(&ext) { "markdown" } else { "text" }.to_string()),
-        );
-        map.insert("version".to_string(), Value::String(recovery::version(&buf)));
-        map.insert(
-            "content".to_string(),
-            Value::String(String::from_utf8_lossy(&buf).into_owned()),
-        );
+    payload["kind"] = json!(if is_markdown_ext(&ext) { "markdown" } else { "text" });
+    payload["editable"] = json!(reason.is_none());
+    if let Some(reason) = reason {
+        payload["readOnlyReason"] = json!(reason);
     }
+    payload["size"] = json!(buf.len());
+    payload["version"] = json!(recovery::version(&buf));
+    payload["content"] = Value::String(content);
     json_response(StatusCode::OK, payload)
 }
 
@@ -906,12 +941,33 @@ fn version_conflict() -> Response {
     api_error(StatusCode::CONFLICT, "conflict", "The file was changed or removed")
 }
 
+fn note_content(payload: &Value) -> Result<&str, Response> {
+    let Some(content) = payload.get("content").and_then(Value::as_str) else {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_content", "Missing content"));
+    };
+    if content.len() > MAX_TEXT_BYTES {
+        return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save"));
+    }
+    if text_format::plain_text(content.as_bytes()).is_err() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_content", "Expected plain text"));
+    }
+    Ok(content)
+}
+
+fn invalid_line_endings() -> Response {
+    api_error(StatusCode::BAD_REQUEST, "invalid_content", "Use consistent LF or CRLF line endings")
+}
+
+fn not_editable() -> Response {
+    api_error(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "not_editable",
+        "Only UTF-8 .md text files with consistent LF or CRLF line endings can be edited",
+    )
+}
+
 fn api_write_file(state: &ServerState, payload: &Value) -> Response {
     let rel = payload.get("path").and_then(Value::as_str).unwrap_or("");
-    let content = match payload.get("content").and_then(Value::as_str) {
-        Some(text) => text,
-        None => return json_error(StatusCode::BAD_REQUEST, "path and content are required"),
-    };
     if rel.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "path and content are required");
     }
@@ -931,32 +987,40 @@ fn api_write_file(state: &ServerState, payload: &Value) -> Response {
     if !meta.is_file() {
         return json_error(StatusCode::BAD_REQUEST, "Not a file");
     }
-    let ext = ext_of_path(&real);
-    if !is_markdown_ext(&ext) && ext != "txt" {
-        return json_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Only markdown and text files can be edited here",
-        );
+    if !is_md_path(&real) {
+        return not_editable();
     }
-    if content.len() > MAX_TEXT_BYTES {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save");
-    }
+    let content = match note_content(payload) {
+        Ok(content) => content,
+        Err(response) => return response,
+    };
     let Some(expected) = version else {
         return api_error(StatusCode::PRECONDITION_REQUIRED, "version_required", "Reopen the file before saving");
     };
-    let scope = if path_inside(&root, &real) { &root } else { real.parent().unwrap_or(&root) };
-    // Reject stale snapshots before publishing anything. save() still rechecks
-    // the baseline after the attachments have been flushed.
-    if payload.get("assets").is_some() {
-        if !path_inside(&root, &real) {
-            return api_error(StatusCode::FORBIDDEN, "forbidden", "Attachments require a library");
-        }
-        if let Err(e) = recovery::baseline(scope, &real, expected) {
-            return match e.kind() {
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound => version_conflict(),
-                _ => recovery_result(Err(e)),
+    let in_root = path_inside(&root, &real);
+    if payload.get("assets").is_some() && !in_root {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Attachments require a library");
+    }
+    let scope = if in_root { &root } else { real.parent().unwrap_or(&root) };
+    // Derive the format only from a matching snapshot. Check the actual disk
+    // bytes before publishing assets or archiving; save() rechecks the version.
+    let content = match recovery::baseline(scope, &real, expected) {
+        Ok((bytes, _)) => {
+            let Some(baseline) = text_format::plain_text(&bytes).ok().and_then(text_format::Note::parse) else {
+                return not_editable();
             };
+            let Some(edited) = text_format::Note::parse(content) else {
+                return invalid_line_endings();
+            };
+            edited.encode_for(&baseline)
         }
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) => {
+            return version_conflict();
+        }
+        Err(e) => return recovery_result(Err(e)),
+    };
+    if content.len() > MAX_TEXT_BYTES {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save");
     }
     let result = attachments::with_assets(&root, &real, payload, || {
         recovery::save(scope, &real, expected, content.as_bytes())
@@ -1073,6 +1137,9 @@ fn create_entry(state: &ServerState, payload: &Value, as_dir: bool) -> Response 
         Err(response) => return response,
     };
     let target = parent.join(&name);
+    if !as_dir && !is_md_path(&target) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Expected a .md filename");
+    }
     if target.exists() {
         return api_error(StatusCode::CONFLICT, "exists", "Already exists");
     }
@@ -1142,6 +1209,9 @@ fn api_rename(state: &ServerState, payload: &Value) -> Response {
         return api_error(StatusCode::FORBIDDEN, "forbidden", "Forbidden");
     };
     let target = parent.join(name);
+    if !old.is_dir() && is_md_path(&old) != is_md_path(&target) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Cannot change .md editability");
+    }
     if name == base_name(&old) {
         return json_response(StatusCode::OK, json!({ "ok": true, "from": old_rel, "to": old_rel }));
     }
@@ -1306,15 +1376,17 @@ fn api_save_as(state: &ServerState, payload: &Value) -> Response {
     let root = state.root();
     let path = payload.get("path").and_then(Value::as_str).unwrap_or_default();
     let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
-    let Some(content) = payload.get("content").and_then(Value::as_str) else {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_content", "Missing content");
+    let content = match note_content(payload) {
+        Ok(content) => content,
+        Err(response) => return response,
     };
-    if content.len() > MAX_TEXT_BYTES {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "File too large to save");
+    // A new copy has no verified baseline. Preserve a valid draft's own BOM
+    // and line endings, including legacy CRLF drafts from non-.md files.
+    if text_format::Note::parse(content).is_none() {
+        return invalid_line_endings();
     }
-    let ext = ext_of_name(name);
-    if !is_valid_entry_name(name) || (!is_markdown_ext(&ext) && ext != "txt") {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Expected Markdown or .txt");
+    if !is_valid_entry_name(name) || !is_md_path(Path::new(name)) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_name", "Expected a .md filename");
     }
     // The original file may already be gone. Only resolve its existing parent,
     // never grant folder writes based on an independent desktop file permit.

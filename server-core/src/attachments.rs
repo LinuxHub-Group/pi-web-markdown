@@ -1,7 +1,8 @@
 //! Attachment writes run under the same mutation lock as the note save.
 
 use super::{
-    clean_path, ext_of_path, is_markdown_ext, is_valid_entry_name, MAX_TEXT_BYTES, MAX_TREE_ENTRIES,
+    clean_path, ext_of_path, is_markdown_ext, is_md_path, is_valid_entry_name, MAX_TEXT_BYTES,
+    MAX_TREE_ENTRIES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
@@ -275,7 +276,7 @@ pub(super) fn with_assets<T>(
     if payload["root"].as_str().map(Path::new) != Some(root) || !parent.starts_with(root) {
         return Err(denied());
     }
-    if !is_markdown_ext(&ext_of_path(target)) {
+    if !is_md_path(target) {
         return Err(invalid());
     }
     let mut assets = decode(items, payload["content"].as_str().ok_or_else(invalid)?)?;

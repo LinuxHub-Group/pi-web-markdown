@@ -476,6 +476,9 @@ pub(super) fn restore(root: &Path, id: &str, name: Option<&str>) -> io::Result<S
         if !basename(name) {
             return Err(denied());
         }
+        if !entry.is_dir && super::is_md_path(Path::new(&path)) != super::is_md_path(Path::new(name)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         path.truncate(path.rfind('/').map_or(0, |i| i + 1));
         path.push_str(name);
     }

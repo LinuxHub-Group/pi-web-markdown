@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cp, lstat, mkdir, readFile, readdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { buffer } from "node:stream/consumers";
 import { prepareAssets, assetPayload } from "../../src/lib/attachments.ts";
@@ -46,7 +47,7 @@ test("M3: copy a library, search by chip, reopen its portable screenshot and fin
 
 test("attachments: relative links follow a renamed note, raw bytes survive reopen and link removal", async t => {
   const { root, dir, read, json, save } = await setup(t);
-  const { to: path } = await json("rename", { path: note, name: "波形.md" });
+  const { to: path } = await json("rename", { path: note, name: "波形.MD" });
   const payload = draft(shot, asset("a.jpg", Buffer.of(255, 216, 255)), asset("b.jpeg", Buffer.of(255, 216, 255)),
     asset("c.webp", Buffer.from("RIFF0000WEBP")), asset("d_01.gif", Buffer.from("GIF89a")),
     asset("spec.v1.pdf", Buffer.from("%PDF-1.7\n")));
@@ -148,10 +149,13 @@ test("attachments: archive failure rolls back only new unreferenced files and al
 test("attachments: save-as collision publishes nothing, Markdown copy succeeds without touching the source", async t => {
   const { root, dir, json, read, content } = await setup(t);
   const copy = { root, path: note, ...draft(shot) };
-  await json("save-as", { ...copy, name: "副本.txt" }, 400);
+  for (const name of ["副本.txt", "副本.mdx", "副本.markdown", "md"]) {
+    await json("save-as", { ...copy, name }, 400, "invalid_name");
+  }
+  await json("save-as", { ...copy, name: "副本.md", content: `${copy.content}\0` }, 400, "invalid_content");
   await json("save-as", { ...copy, name: "同名.md" }, 409, "exists");
-  await absent(join(dir, shot.name));
-  const { path } = await json("save-as", { ...copy, name: "副本.md" });
+  await absent(dir);
+  const { path } = await json("save-as", { ...copy, name: "副本.MD" });
   assert.equal((await read(path)).content, copy.content);
   assert.equal((await read(note)).content, content);
   assert.deepEqual(await readFile(join(dir, shot.name)), png);
@@ -159,7 +163,11 @@ test("attachments: save-as collision publishes nothing, Markdown copy succeeds w
 
 if (rust) test("desktop single-file launch: the implicit parent is not a library until a folder is picked", async t => {
   const { json, read, root, switchRoot } = await fixture(t, { single: true });
-  const { version } = await read(note);
+  const { version, editable } = await read(note);
+  assert.equal(editable, true);
+  const text = await read('记录.txt');
+  assert.equal(text.editable, false);
+  await json('file', { path: '记录.txt', version: text.version, content: '拒绝' }, 415, 'not_editable');
   await json('tree', undefined, 403);
   await json('search?q=test', undefined, 403);
   await json('file', { root, path: note, version, ...draft(shot) }, 403);
@@ -171,12 +179,30 @@ if (rust) test("desktop single-file launch: the implicit parent is not a library
   await json('search?q=test');
 });
 
+test("attachments: reject non-.md, binary, invalid UTF-8 and read-only notes before publishing anything", async t => {
+  const { root, readonly, dir, save, read, json } = await setup(t);
+  const payload = draft(shot);
+  for (const [name, bytes] of [["example.mdx", Buffer.from("# 文本")], ["binary.md", png],
+    ["bad.MD", Buffer.of(0xff, 0xfe)], ["null.md", Buffer.from("text\0")]]) {
+    const path = join(dirname(note), name);
+    await writeFile(join(root, path), bytes);
+    const version = createHash("sha256").update(bytes).digest("hex");
+    await save({ path, version, ...payload }, 415, "not_editable");
+    assert.deepEqual(await readFile(join(root, path)), bytes);
+  }
+  await save({ ...payload, content: `${payload.content}\0` }, 400, "invalid_content");
+  await absent(dir);
+  await save({ path: readonly, version: (await read(readonly)).version, ...payload }, 403, "forbidden");
+  await absent(join(root, "assets", shot.name));
+  assert.deepEqual((await json("recovery")).entries, []);
+});
+
 test("attachments: explicit current root required; text and independent file permits do not grant attachment writes", async t => {
   const { root, next, dir, standalone, save, read, switchRoot } = await setup(t);
   await save({ ...draft(shot), root: undefined }, 403);
   await save({ ...draft(shot), root: next }, 409, "root_changed");
   const text = "记录.txt";
-  await save({ ...draft(shot), path: text, version: (await read(text)).version }, 400);
+  await save({ ...draft(shot), path: text, version: (await read(text)).version }, 415, "not_editable");
   await absent(join(root, "assets", shot.name));
   const path = join(standalone, "独立.md");
   const { version } = await read(path, rust ? 200 : 403);

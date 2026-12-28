@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { access, constants, readFile, readdir, stat, symlink, truncate, unlink, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, readdir, stat, symlink, truncate, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { buffer, json as parseJSON } from "node:stream/consumers";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { fixture, image, note, posix, rust } from "./fixture.mjs";
 
 const media = (path) => `files/${path.split("/").map(encodeURIComponent).join("/")}?type=read`;
 const disk = (path) => readFile(path, "utf8");
+const versionOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const jsonHeaders = { "content-type": "application/json" };
 
 test("info, tree and file: copied samples, UTF-8 paths, distinct same-name notes", async (t) => {
@@ -28,12 +30,14 @@ test("info, tree and file: copied samples, UTF-8 paths, distinct same-name notes
   assert.equal(data.dir, posix(join(root, dirname(note))));
   assert.equal(data.name, file.name);
   assert.equal(data.kind, "markdown");
+  assert.equal(data.editable, true);
   assert.equal(data.language, "markdown");
   assert.equal(data.content, "![示例](./图%20片.svg)\n");
   assert.equal(data.size, Buffer.byteLength(data.content));
   assert.ok(Number.isFinite(data.mtime) && data.mtime > 0);
   assert.equal((await read("同名.md")).content, "另一篇\n");
-  assert.equal((await read("README.md")).content, await disk(join(root, "README.md")));
+  const readme = await disk(join(root, "README.md"));
+  assert.equal((await read("README.md")).content, readme.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"));
   await read(folder.path, 400);
   await read("missing.md", 404);
 });
@@ -42,6 +46,8 @@ test("files: relative SVG, encoded segments, byte ranges and missing asset", asy
   const { root, read, http } = await fixture(t);
   const meta = await read(image);
   assert.equal(meta.kind, "image");
+  assert.equal(meta.editable, false);
+  assert.equal(meta.readOnlyReason, "extension");
   assert.ok(!("content" in meta));
   const expected = await readFile(join(root, "assets/demo.svg"));
   const full = await http(media(image));
@@ -60,9 +66,10 @@ test("files: relative SVG, encoded segments, byte ranges and missing asset", asy
   assert.equal((await http(media("missing.svg"))).statusCode, 404);
 });
 
-test("file: manual JSON saves persist Markdown and text, reject invalid writes", async (t) => {
+test("file: manual JSON saves persist .md regardless of case, reject invalid writes", async (t) => {
   const { root, read, json } = await fixture(t);
-  for (const path of [note, "记录.txt"]) {
+  await json("create", { path: "记录.MD" });
+  for (const path of [note, "记录.MD"]) {
     const content = `# 保存 ${path}\n`;
     const { version } = await read(path);
     assert.match(version, /^[a-f0-9]{64}$/);
@@ -74,7 +81,8 @@ test("file: manual JSON saves persist Markdown and text, reject invalid writes",
     assert.ok(Number.isFinite(saved.mtime) && saved.mtime > 0);
     assert.equal(await disk(join(root, path)), content);
     const data = await read(path);
-    assert.equal(data.kind, path === note ? "markdown" : "text");
+    assert.equal(data.kind, "markdown");
+    assert.equal(data.editable, true);
     assert.equal(data.content, content);
   }
   await json("file", { path: note }, 400);
@@ -84,29 +92,254 @@ test("file: manual JSON saves persist Markdown and text, reject invalid writes",
   assert.equal(await disk(join(root, note)), `# 保存 ${note}\n`);
 });
 
+test("file: the editor gets LF; hashes, sizes and history use the exact UTF-8 disk bytes", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const path = "原稿.MD";
+  const file = join(root, path);
+  for (const bom of ["", "\uFEFF"]) {
+    for (const eol of ["\n", "\r\n"]) {
+      const raw = `${bom}# 文本${eol}${eol}有\uFEFF字${eol}`;
+      await writeFile(file, raw);
+      const data = await read(path);
+      assert.equal(data.editable, true);
+      assert.ok(!("readOnlyReason" in data));
+      assert.equal(data.content, "# 文本\n\n有\uFEFF字\n");
+      assert.equal(data.version, versionOf(raw));
+      assert.equal(data.size, Buffer.byteLength(raw));
+      const content = `${data.content}\t粘贴  \n不补末尾换行`;
+      const expected = bom + content.replaceAll("\n", eol);
+      const saved = await json("file", { path, content, version: data.version });
+      assert.equal(saved.size, Buffer.byteLength(expected));
+      assert.equal(saved.version, versionOf(expected));
+      assert.equal(await disk(file), expected);
+      assert.equal((await read(path)).content, content);
+      // Older drafts can contain the original BOM and Windows line breaks.
+      const legacy = bom + content.replaceAll("\n", "\r\n");
+      const again = await json("file", { path, content: legacy, version: saved.version });
+      assert.equal(again.version, saved.version);
+      assert.equal(await disk(file), expected);
+    }
+  }
+  const original = "\uFEFF# 文本\r\n\r\n有\uFEFF字\r\n";
+  const entry = (await json("recovery")).entries.find(item => item.size === Buffer.byteLength(original));
+  const { path: copy } = await json("restore", { root, id: entry.id, name: "历史.md" });
+  assert.equal(await disk(join(root, copy)), original);
+});
+
+test("file: a BOM-only baseline defaults to LF, and a second U+FEFF is body text", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const file = join(root, note);
+  await writeFile(file, "\uFEFF");
+  const empty = await read(note);
+  assert.equal(empty.content, "");
+  assert.equal(empty.size, 3);
+  await json("file", { path: note, version: empty.version, content: "\uFEFF粘贴\r\n第二行" });
+  assert.equal(await disk(file), "\uFEFF粘贴\n第二行");
+  const raw = "\uFEFF\uFEFF正文\r\n";
+  await writeFile(file, raw);
+  const { content, version } = await read(note);
+  assert.equal(content, "\uFEFF正文\n");
+  for (const draft of [content, raw]) {
+    await json("file", { path: note, version, content: draft });
+    assert.equal(await disk(file), raw);
+  }
+});
+
+test("file: format-only external changes conflict; mixed or lone CR notes remain read-only", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const file = join(root, note);
+  await writeFile(file, "a\nb\n");
+  let previous = await read(note);
+  for (const raw of ["a\r\nb\r\n", "\uFEFFa\r\nb\r\n"]) {
+    await writeFile(file, raw);
+    const current = await read(note);
+    assert.equal(current.content, previous.content);
+    await json("file", { path: note, content: "新", version: previous.version }, 409, "conflict");
+    assert.equal(await disk(file), raw);
+    previous = current;
+  }
+  for (const raw of ["a\r\nb\n", "a\nb\r\n", "a\rb", "a\r\nb\r", "a\r\r\n"]) {
+    await writeFile(file, raw);
+    const data = await read(note);
+    assert.equal(data.kind, "markdown");
+    assert.equal(data.content, raw);
+    assert.equal(data.editable, false);
+    assert.equal(data.readOnlyReason, "lineEndings");
+    assert.equal(data.version, versionOf(raw));
+    await json("file", { path: note, content: "新", version: previous.version }, 409, "conflict");
+    await json("file", { path: note, content: "新", version: data.version }, 415, "not_editable");
+    assert.equal(await disk(file), raw);
+  }
+  assert.deepEqual((await json("recovery")).entries, []);
+});
+
+test("file: a new copy preserves legacy text; invalid draft line endings never create an uneditable note", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const path = "记录.txt";
+  const name = "副本.md";
+  const content = "\uFEFF原文\r\n续文";
+  await writeFile(join(root, path), content);
+  assert.equal((await read(path)).content, content);
+  await json("save-as", { path, name, content });
+  assert.equal(await disk(join(root, name)), content);
+  assert.equal((await read(name)).content, "原文\n续文");
+  const { version } = await read(note);
+  for (const invalid of ["a\rb", "a\r\nb\n"]) {
+    await json("file", { path: note, version, content: invalid }, 400, "invalid_content");
+    await json("save-as", { path, name: "错误.md", content: invalid }, 400, "invalid_content");
+  }
+  await read("错误.md", 404);
+  assert.deepEqual((await json("recovery")).entries, []);
+});
+
+test("file: enforce 4 MiB including restored CRLF and BOM before publishing attachments", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const file = join(root, note);
+  const raw = "\uFEFF\r\n";
+  await writeFile(file, raw);
+  const { version } = await read(note);
+  const assets = [{ name: "shot.gif", data: Buffer.from("GIF89a").toString("base64") }];
+  const payload = { root, path: note, version, assets };
+  const limit = 4 * 1024 * 1024;
+  const content = "![](assets/shot.gif)\n".padEnd(limit - 4, "x");
+  await json("file", { ...payload, content: `${content}x` }, 413);
+  assert.equal(await disk(file), raw);
+  await assert.rejects(stat(join(dirname(file), "assets")), { code: "ENOENT" });
+  assert.deepEqual((await json("recovery")).entries, []);
+  const saved = await json("file", { ...payload, content });
+  assert.equal(saved.size, limit);
+  assert.equal(saved.version, versionOf(`\uFEFF${content.replace("\n", "\r\n")}`));
+  assert.equal((await stat(file)).size, limit);
+  assert.equal((await read(note)).content, content);
+  assert.equal(await disk(join(dirname(file), "assets/shot.gif")), "GIF89a");
+});
+
+test("file: .txt, code and alternate Markdown formats stay readable but cannot be saved", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const markdown = ["另存.MARKDOWN", "笔记.mdown", "文稿.MkD", "组件.mdx"];
+  const content = "# 只读格式测试";
+  for (const path of [...markdown, "记录.txt", "脚本.js", "README", "md", ".md", "备忘.md.txt"]) {
+    await writeFile(join(root, path), content);
+    const data = await read(path);
+    assert.equal(data.editable, false, path);
+    assert.equal(data.readOnlyReason, "extension", path);
+    if (markdown.includes(path)) assert.equal(data.kind, "markdown");
+    if (path === "记录.txt") assert.equal(data.kind, "text");
+    assert.equal(data.content, content);
+    assert.match(data.version, /^[a-f0-9]{64}$/);
+    await json("file", { path, content: "拒绝", version: data.version, editable: true }, 415, "not_editable");
+    assert.equal(await disk(join(root, path)), content);
+  }
+  const hits = (await json(searchUrl("只读格式测试"))).results.map(hit => hit.path);
+  for (const path of markdown) assert.ok(hits.includes(path), path);
+  assert.deepEqual((await json("recovery")).entries, []);
+});
+
+test("file: canonical targets determine editability, not the name of a link", async (t) => {
+  const { root, read, json } = await fixture(t);
+  try {
+    await symlink(join(root, "记录.txt"), join(root, "alias.md"), "file");
+    await symlink(join(root, note), join(root, "alias.txt"), "file");
+  } catch (err) {
+    if (["EPERM", "ENOTSUP", "EACCES"].includes(err.code)) return t.skip(`symlink: ${err.code}`);
+    throw err;
+  }
+  const text = await read("alias.md");
+  assert.equal(text.path, "记录.txt");
+  assert.equal(text.editable, false);
+  await json("file", { path: "alias.md", version: text.version, content: "拒绝" }, 415, "not_editable");
+  await json("rename", { path: "alias.md", name: "绕过.md" }, 400, "invalid_name");
+  assert.equal(await disk(join(root, "记录.txt")), "原文");
+  const markdown = await read("alias.txt");
+  assert.equal(markdown.path, note);
+  assert.equal(markdown.editable, true);
+  await json("file", { path: "alias.txt", version: markdown.version, content: "新正文" });
+  assert.equal(await disk(join(root, note)), "新正文");
+});
+
 test("file: binary and oversized reads omit content; oversized save leaves the original intact", async (t) => {
   const { root, read, json } = await fixture(t);
   const tooBig = 4 * 1024 * 1024 + 1;
   await writeFile(join(root, "binary.bin"), Buffer.of(0));
+  const previous = await read("cheatsheet.md");
   await truncate(join(root, "cheatsheet.md"), tooBig);
-  for (const [path, kind] of [["binary.bin", "binary"], ["cheatsheet.md", "toolarge"]]) {
+  await json("file", { path: previous.path, content: "覆盖", version: previous.version }, 409, "conflict");
+  assert.equal((await stat(join(root, previous.path))).size, tooBig);
+  for (const [path, kind] of [["clip.mp3", "audio"], ["clip.mp4", "video"], ["book.pdf", "pdf"],
+    ["binary.bin", "binary"], ["cheatsheet.md", "toolarge"]]) {
+    if (["audio", "video", "pdf"].includes(kind)) await writeFile(join(root, path), "");
     const data = await read(path);
     assert.equal(data.kind, kind);
+    assert.equal(data.editable, false);
+    assert.equal(data.readOnlyReason, ({ binary: "binary", toolarge: "size" })[kind] ?? "extension");
     assert.ok(!("content" in data));
   }
-  await json("file", { path: "记录.txt", content: "a".repeat(tooBig) }, 413);
-  assert.equal(await disk(join(root, "记录.txt")), "原文");
+  const { version, content } = await read(note);
+  await json("file", { path: note, version, content: "a".repeat(tooBig) }, 413);
+  assert.equal(await disk(join(root, note)), content);
+});
+
+test("file: matching raw versions do not authorize binary or malformed UTF-8 disguised as .md", async (t) => {
+  const { root, read, json } = await fixture(t);
+  for (const [bytes, reason] of [
+    [Buffer.of(0), "binary"], [Buffer.of(1, 2, 3), "binary"], [Buffer.from("x".repeat(9000) + "\0"), "binary"],
+    [Buffer.concat([Buffer.from("# 笔记"), Buffer.of(0xc3)]), "encoding"],
+    [Buffer.of(0xff, 0xfe, 97, 0), "encoding"], [Buffer.of(0xfe, 0xff, 0, 97), "encoding"],
+  ]) {
+    await writeFile(join(root, note), bytes);
+    const data = await read(note);
+    assert.equal(data.kind, "binary");
+    assert.equal(data.editable, false);
+    assert.ok(!("content" in data));
+    assert.equal(data.readOnlyReason, reason);
+    const version = versionOf(bytes);
+    await json("file", { path: note, content: "替换", version }, 415, "not_editable");
+    assert.deepEqual(await readFile(join(root, note)), bytes);
+  }
+  const path = "同名.md";
+  const { content, version } = await read(path);
+  const binary = "x".repeat(9000) + "\0";
+  await json("file", { path, version, content: binary }, 400, "invalid_content");
+  await json("save-as", { path, name: "binary.md", content: binary }, 400, "invalid_content");
+  assert.equal(await disk(join(root, path)), content);
+  await read("binary.md", 404);
+  assert.deepEqual((await json("recovery")).entries, []);
 });
 
 test("file: read-only copy remains readable after denied save", async (t) => {
   const { readonly, read, json } = await fixture(t);
   const path = basename(readonly);
-  assert.equal((await read(path)).content, "只读");
-  if (await access(readonly, constants.W_OK).then(() => true, () => false)) {
-    return t.skip("Current user/filesystem can write despite chmod 0444");
-  }
-  await json("file", { path, content: "修改", version: (await read(path)).version }, 500);
+  const { content, version, editable, readOnlyReason } = await read(path);
+  assert.equal(readOnlyReason, "access");
+  assert.equal(content, "只读");
+  assert.equal(editable, false);
+  await json("file", { path, content: "修改", version }, 403, "forbidden");
   assert.equal(await disk(readonly), "只读");
+});
+
+test("create/save-as require explicit .md; rename preserves the file permission boundary, not directory suffixes", async (t) => {
+  const { root, read, json } = await fixture(t);
+  const copy = { root, path: "同名.md", content: "新副本" };
+  for (const name of ["md", "无后缀", "草稿.txt", "副本.md.js", "副本.markdown", "副本.mdx"]) {
+    await json("create", { path: name }, 400, "invalid_name");
+    await json("save-as", { ...copy, name }, 400, "invalid_name");
+    await json("rename", { path: copy.path, name }, 400, "invalid_name");
+    await read(name, 404);
+  }
+  assert.equal((await read(copy.path)).content, "另一篇\n");
+  await json("save-as", { ...copy, name: "副本.MD" });
+  await json("rename", { path: "副本.MD", name: "副本.mD" });
+  assert.equal((await read("副本.mD")).content, copy.content);
+  await json("rename", { path: "记录.txt", name: "越界.MD" }, 400, "invalid_name");
+  await json("rename", { path: "记录.txt", name: "记录.markdown" });
+  await json("rename", { path: "记录.markdown", name: "越界.md" }, 400, "invalid_name");
+  const text = await read("记录.markdown");
+  assert.equal(text.content, "原文");
+  assert.equal(text.editable, false);
+  await json("mkdir", { path: "目录.txt" });
+  await json("rename", { path: "目录.txt", name: "目录.md" });
+  await json("rename", { path: "目录.md", name: "目录" });
+  assert.ok((await stat(join(root, "目录"))).isDirectory());
 });
 
 test("mkdir/create/rename/delete: conflicts, case-only rename and recursive deletion", async (t) => {
@@ -143,12 +376,12 @@ test("entry errors: JSON only, invalid names/parents and protected root", async 
     assert.equal(res.statusCode, 400);
     assert.equal((await parseJSON(res)).code, "invalid_json");
   }
-  for (const path of ["", "..", "../越界.md", ".hidden.md", " bad", "bad.", "a?b", "NUL.txt", "com1"]) {
+  for (const path of ["", "..", "../越界.md", ".hidden.md", " bad.md", "bad.", "a?b.md", "NUL.md", "com1.MD"]) {
     await json("create", { path }, 400, "invalid_name");
   }
   await json("rename", { path: note, name: "a/b" }, 400, "invalid_name");
   await json("create", { path: "missing/file.md" }, 404, "not_found");
-  await json("create", { path: `${note}/child` }, 400, "invalid_parent");
+  await json("create", { path: `${note}/child.md` }, 400, "invalid_parent");
   await json("delete", {}, 400, "invalid_path");
   await json("rename", { path: ".", name: "变更" }, 403, "forbidden");
   await json("delete", { path: "." }, 403, "forbidden");
@@ -190,7 +423,17 @@ test("host difference: only a desktop allow_dir permits standalone files; no tre
     assert.equal(data.path, "");
     assert.equal(data.abs, posix(path));
     assert.equal(data.content, "独立");
+    assert.equal(data.editable, true);
   }
+  const text = join(standalone, "独立.txt");
+  await writeFile(text, "只读授权");
+  const other = await read(text, rust ? 200 : 403);
+  if (rust) {
+    assert.equal(other.editable, false);
+    assert.equal(other.content, "只读授权");
+  }
+  await json("file", { path: text, version: other.version, content: "禁止" }, rust ? 415 : 403);
+  assert.equal(await disk(text), "只读授权");
   const res = await http(`files/${encodeURIComponent(posix(path))}`);
   assert.equal(res.statusCode, rust ? 200 : 403);
   if (rust) assert.equal((await buffer(res)).toString(), "独立");
@@ -199,7 +442,7 @@ test("host difference: only a desktop allow_dir permits standalone files; no tre
   await json("rename", { path, name: "移动.md" }, 403, "forbidden");
   await json("delete", { path }, 403, "forbidden");
   for (const op of ["mkdir", "create"]) {
-    await json(op, { path: join(standalone, "新建") }, 403, "forbidden");
+    await json(op, { path: join(standalone, "新建.md") }, 403, "forbidden");
   }
   assert.equal(await disk(path), rust ? "单独保存" : "独立");
 });
@@ -256,7 +499,7 @@ test("host difference: token-protected root POST vs desktop set_root, closing th
 
 test("stale drafts: same size and mtime, missing version, deletion and no SSE", async (t) => {
   const { root, read, json } = await fixture(t);
-  const path = "记录.txt";
+  const path = "记录.md";
   const file = join(root, path);
   const time = new Date(1700000000000);
   await writeFile(file, "A");
@@ -301,6 +544,7 @@ test("recover history and deleted directory copies without overwriting; isolate 
   assert.equal(history.size, Buffer.byteLength(content));
   await json("restore", { root, id: history.id }, 409, "exists");
   await json("restore", { root, id: history.id, name: "../unsafe" }, 400);
+  await json("restore", { root, id: history.id, name: "写成代码.c" }, 400, "invalid_input");
   await json("restore", { root, id: "../other" }, 403);
   const result = await json("restore", { root, id: history.id, name: "原始.md" });
   assert.equal((await read(result.path)).content, content);
@@ -338,8 +582,11 @@ test("history expiry never removes trash and oversized deletion keeps the origin
   const trash = current.find(item => item.kind === "trash");
   assert.equal(trash.time, 0);
   assert.ok(current.find(item => item.kind === "history").time > 0);
+  await json("restore", { id: trash.id, name: "写成笔记.md" }, 400, "invalid_input");
   await json("restore", { id: trash.id });
-  assert.equal((await read("记录.txt")).content, "原文");
+  const restored = await read("记录.txt");
+  assert.equal(restored.content, "原文");
+  assert.equal(restored.editable, false);
   // Sparse file in the fixture only. The quota check must precede any move.
   if (process.platform !== "win32") {
     await truncate(join(root, "记录.txt"), 1024 ** 3 + 1);
