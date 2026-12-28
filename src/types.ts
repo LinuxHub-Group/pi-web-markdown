@@ -23,6 +23,9 @@ export interface FilePayload {
   mtime: number;
   language: string;
   kind: FileKind;
+  /** True only for writable, text-encoded .md notes authorized by the service. */
+  editable: boolean;
+  readOnlyReason?: "extension" | "access" | "size" | "encoding" | "lineEndings" | "binary";
   content?: string;
   /** Content revision of the raw bytes read by the file service. */
   version?: string;

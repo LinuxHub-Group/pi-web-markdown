@@ -7,7 +7,7 @@ import { editTab, observeFile, recoveredTab, savedTab, snapshot, tabIsDirty } fr
 
 const note = (content = 'A') => ({
   path: '笔记.md', abs: '/notes/笔记.md', dir: '/notes', name: '笔记.md',
-  size: 1, mtime: 1, language: 'markdown', kind: 'markdown', content, version: `revision-${content}`,
+  size: 1, mtime: 1, language: 'markdown', kind: 'markdown', editable: true, content, version: `revision-${content}`,
 });
 const opened = () => ({ id: crypto.randomUUID(), root: '/notes', key: note().abs, abs: note().abs,
   file: note(), draft: null, loading: false, error: null });

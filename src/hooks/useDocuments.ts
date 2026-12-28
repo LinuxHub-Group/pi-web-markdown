@@ -4,7 +4,7 @@ import { label } from "@/lib/ui-labels";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { discardDraft, storeDraft } from "@/lib/drafts";
 import { assetPayload } from "@/lib/attachments";
-import { observeFile, savedTab, snapshot, type OpenTab, type SavedFile } from "@/lib/documents";
+import { canSaveTab, observeFile, savedTab, snapshot, type OpenTab, type SavedFile } from "@/lib/documents";
 
 export function useDocuments(localeRef: { current: string }, folderOpen: { current: boolean }, rootDir: { current: string }) {
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -64,12 +64,11 @@ export function useDocuments(localeRef: { current: string }, folderOpen: { curre
 
   const saveTab = useCallback(async (key: string) => {
     const tab = tabsRef.current.find(item => item.key === key);
-    if (!tab?.file || tab.saving || tab.draft === null || tab.conflict) return;
+    if (!tab?.file || tab.draft === null || !canSaveTab(tab)) return;
     const { abs, version } = tab.file;
-    if (!version) { setSaveNotice(label(localeRef.current, "md.saveFailed")); return; }
     const text = tab.draft;
     reads.current.delete(tab.id);
-    updateTab(key, item => ({ ...item, saving: true }));
+    updateTab(key, item => ({ ...item, saving: true, saveFeedback: undefined }));
     setSaveNotice(null);
     // Resolve by document identity, not path: it may have moved or closed.
     const find = () => tabsRef.current.find(item => item.id === tab.id);
@@ -84,18 +83,25 @@ export function useDocuments(localeRef: { current: string }, folderOpen: { curre
       if (!data.version) throw new Error("Missing file version");
       const current = find();
       if (!current) return;
-      updateTab(current.key, item => savedTab(item, text, data));
-      const saved = label(localeRef.current, "md.saved");
-      setSaveNotice(saved);
-      window.setTimeout(() => setSaveNotice(value => value === saved ? null : value), 1800);
+      const saved = savedTab(current, text, data);
+      updateTab(current.key, () => saved);
+      // Keep feedback on the submitted tab, not whichever tab is active later.
+      // A newer save or more typing supersedes this exact acknowledgement.
+      if (saved.saveFeedback) window.setTimeout(() => {
+        const target = find();
+        if (target && target.saveFeedback === saved.saveFeedback) {
+          updateTab(target.key, item => ({ ...item, saveFeedback: undefined }));
+        }
+      }, 1800);
     } catch (cause) {
       const current = find();
       if (!current) return;
       const conflict = cause instanceof FileApiError && (cause.code === "conflict" || cause.status === 404);
-      updateTab(current.key, item => ({ ...item, saving: false, conflict: conflict ? { disk: null } : undefined }));
-      if (!conflict) setSaveNotice(cause instanceof FileApiError && cause.code === "root_changed"
+      const message = cause instanceof FileApiError && cause.code === "root_changed"
         ? label(localeRef.current, "md.assetFolder")
-        : `${label(localeRef.current, "md.saveFailed")}: ${(cause as Error).message}`);
+        : `${label(localeRef.current, "md.saveFailed")}: ${(cause as Error).message}`;
+      updateTab(current.key, item => ({ ...item, saving: false, conflict: conflict ? { disk: null } : undefined,
+        saveFeedback: conflict ? undefined : { saved: false, message } }));
     } finally {
       // Cover notifications missed while writing, including writes by other processes.
       const current = find();

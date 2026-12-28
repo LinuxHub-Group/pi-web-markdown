@@ -1,5 +1,6 @@
 import type { FilePayload } from "../types";
 import type { Draft } from "./drafts";
+import { editableNote } from "./notes.ts";
 import { referencedAssets, type DraftAsset } from "./attachments.ts";
 
 export interface OpenTab {
@@ -13,6 +14,8 @@ export interface OpenTab {
   loading: boolean;
   error: string | null;
   saving?: boolean;
+  wrapLines?: boolean;
+  saveFeedback?: { saved: true } | { saved: false; message: string };
   conflict?: { disk: FilePayload | null };
 }
 
@@ -22,10 +25,15 @@ export function tabIsDirty(tab: OpenTab): boolean {
   return tab.draft !== null;
 }
 
+export function canSaveTab(tab: OpenTab): boolean {
+  return tabIsDirty(tab) && editableNote(tab.file) && !tab.saving && !tab.conflict;
+}
+
 export function editTab(tab: OpenTab, text: string): OpenTab {
+  if (!editableNote(tab.file)) return tab;
   // While B is being saved, even undoing to A is a subsequent edit.
   const clean = !tab.saving && !tab.conflict && text === tab.file?.content;
-  return { ...tab, draft: clean ? null : text };
+  return { ...tab, draft: clean ? null : text, saveFeedback: undefined };
 }
 
 /** A refresh never silently rebases a dirty draft. The editor continues to use
@@ -33,8 +41,13 @@ export function editTab(tab: OpenTab, text: string): OpenTab {
 export function observeFile(tab: OpenTab, disk: FilePayload | null, error: string | null = null): OpenTab {
   if (tab.saving) return tab;
   if (tab.draft !== null && (disk?.content !== tab.draft || referencedAssets(tab.draft, tab.assets).length)) {
-    const unchanged = disk?.version && disk.version === tab.file?.version;
-    return { ...tab, loading: false, error, conflict: unchanged ? undefined : { disk } };
+    // A mode/ACL change can revoke editability without changing the bytes. Keep
+    // the draft and its baseline, but route it to copy/save-as until writable.
+    const sameVersion = disk?.version && disk.version === tab.file?.version;
+    const file = sameVersion ? disk : tab.file && disk && !editableNote(disk)
+      ? { ...tab.file, editable: false, readOnlyReason: disk.readOnlyReason } : tab.file;
+    const unchanged = sameVersion && editableNote(disk);
+    return { ...tab, file, loading: false, error, conflict: unchanged ? undefined : { disk } };
   }
   return { ...tab, file: disk, draft: null, loading: false, error, conflict: undefined };
 }
@@ -44,6 +57,7 @@ export function savedTab(tab: OpenTab, text: string, saved: SavedFile): OpenTab 
   const written = new Set(referencedAssets(text, tab.assets));
   return {
     ...tab, saving: false, conflict: undefined, error: null,
+    saveFeedback: tab.draft === text ? { saved: true } : undefined,
     assets: tab.assets?.filter(asset => !written.has(asset)),
     file: { ...tab.file, ...saved, content: text },
     draft: tab.draft === text ? null : tab.draft,
@@ -57,8 +71,7 @@ export function snapshot(tab: OpenTab): Draft | null {
     content: tab.draft, time: Date.now(), ...(assets.length ? { assets } : {}) };
 }
 
-// Opening a recovery record is an explicit user action, not a write. A deleted
-// source still needs a text editor so the draft can be copied or saved as a new file.
+// Legacy text drafts stay accessible for copying/export, never for in-place saves.
 export function recoveredTab(tab: OpenTab, draft: Draft): OpenTab {
   if (tabIsDirty(tab) || tab.saving || tab.root !== draft.root || tab.abs !== draft.abs) return tab;
   if (tab.file?.content === draft.content && !draft.assets?.length) return tab;
@@ -66,10 +79,11 @@ export function recoveredTab(tab: OpenTab, draft: Draft): OpenTab {
   const slash = tab.abs.lastIndexOf("/");
   const file: FilePayload = disk?.content !== undefined ? disk : {
     abs: tab.abs, dir: tab.abs.slice(0, slash), name: tab.abs.slice(slash + 1), path: "",
-    size: 0, mtime: 0, content: "", language: "markdown", kind: /\.txt$/i.test(tab.abs) ? "text" : "markdown",
+    size: 0, mtime: 0, content: "", editable: false, language: "markdown", kind: "text",
   };
   return {
     ...tab, id: draft.key, file: { ...file, version: draft.version }, loading: false, error: null,
-    draft: draft.content, assets: draft.assets, conflict: disk?.version === draft.version ? undefined : { disk },
+    draft: draft.content, assets: draft.assets,
+    conflict: editableNote(disk) && disk?.version === draft.version ? undefined : { disk },
   };
 }
