@@ -19,7 +19,7 @@
     "test:reading": "node --test tests/reading.test.mjs tests/preview.test.mjs",
     "test:documents": "node --test tests/documents.test.mjs",
     "test:paste": "node --test tests/markdown-paste.test.mjs",
-    "test:api": "node --test --test-concurrency=1 tests/api/contract.test.mjs tests/api/attachments.test.mjs",
+    "test:api": "node --test tests/api/suite.mjs",
     "fixtures:reading": "node scripts/reading-fixtures.mjs",
     "bench:reading": "node scripts/bench-reading.mjs",
     "build": "vite build",

@@ -1192,7 +1192,18 @@ fn api_delete(state: &ServerState, payload: &Value) -> Response {
         return api_error(StatusCode::FORBIDDEN, "forbidden", "Cannot trash through a link");
     }
     if let Err(err) = recovery::trash(&root, &real) {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &err.to_string());
+        use std::io::ErrorKind;
+        if let Some(id) = recovery::retained_trash(&err) {
+            return json_response(StatusCode::CONFLICT, json!({
+                "code": "trash_retained", "error": err.to_string(), "recoveryId": id,
+            }));
+        }
+        let (status, code) = match err.kind() {
+            ErrorKind::WouldBlock => (StatusCode::CONFLICT, "trash_changed"),
+            ErrorKind::StorageFull => (StatusCode::INTERNAL_SERVER_ERROR, "storage_full"),
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "failed"),
+        };
+        return api_error(status, code, &err.to_string());
     }
     json_response(
         StatusCode::OK,
@@ -1251,10 +1262,33 @@ async fn api_recovery(State(state): State<Arc<ServerState>>) -> Response {
     serialized(state, |state| {
         let root = state.root();
         match recovery::list(&root) {
-            Ok(entries) => json_response(StatusCode::OK, json!({ "root": root, "entries": entries })),
+            Ok(entries) => json_response(StatusCode::OK, json!({
+                "root": root, "entries": entries,
+                "trashLimitBytes": recovery::TRASH_BYTES,
+                "trashLimitEntries": recovery::MAX_RECORDS,
+            })),
             Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &e.to_string()),
         }
     }).await
+}
+
+// There is deliberately no "delete all" flag. The confirmation is bound to
+// the exact library and set of trash records shown to the user.
+fn api_purge(state: &ServerState, payload: &Value) -> Response {
+    // write_route already checked that the supplied root matches the live root.
+    if payload.get("root").is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_path", "Missing library root");
+    }
+    let Some(ids) = payload["ids"].as_array().filter(|ids| ids.len() <= recovery::MAX_RECORDS) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_input", "Invalid trash selection");
+    };
+    let Some(ids) = ids.iter().map(|id| id.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>() else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_input", "Invalid trash selection");
+    };
+    match recovery::purge::purge(&state.root(), &ids) {
+        Ok(()) => json_response(StatusCode::OK, json!({ "ok": true, "removed": ids.len() })),
+        Err(e) => recovery_result(Err(e)),
+    }
 }
 
 fn api_restore(state: &ServerState, payload: &Value) -> Response {
@@ -1569,6 +1603,7 @@ fn router(state: Arc<ServerState>) -> Router {
         .route("/api/save-as", mutation(api_save_as).layer(save_limit))
         .route("/api/recovery", get(api_recovery))
         .route("/api/restore", mutation(api_restore))
+        .route("/api/purge", mutation(api_purge))
         .route("/api/watch", get(api_watch))
         .route("/api/files/{*rest}", get(api_raw_file))
         .route("/api/{*rest}", any(api_not_found))

@@ -1,6 +1,10 @@
 //! Blocking operations. The caller authorizes canonical paths and serializes mutations.
-//! Backups live outside the library. Trash is never evicted or recursively removed:
-//! crossing a volume boundary fails the move, and restore always makes a new copy.
+//! Backups live outside the library. Cross-volume trash publishes a verified copy
+//! before retiring the original. Restore always makes a new copy.
+
+mod cross_volume;
+
+pub(super) mod purge;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,8 +19,8 @@ use std::{
 
 const HISTORY_BYTES: u64 = 256 * 1024 * 1024;
 const HISTORY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-const TRASH_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_RECORDS: usize = 1024; // per root, independently for history and trash
+pub(super) const TRASH_BYTES: u64 = 1024 * 1024 * 1024;
+pub(super) const MAX_RECORDS: usize = 1024; // per root, independently for history and trash
 const MAX_INFO: u64 = 64 * 1024;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -234,7 +238,7 @@ fn reserve(db: &Path, new: &Entry) -> io::Result<()> {
     let mut bytes = old.iter().fold(new.size, |n, e| n.saturating_add(e.size));
     if new.kind == Kind::Trash {
         if bytes > TRASH_BYTES || old.len() >= MAX_RECORDS {
-            return Err(Error::other("recovery trash full"));
+            return Err(Error::new(ErrorKind::StorageFull, "recovery trash full"));
         }
         return Ok(());
     }
@@ -274,10 +278,13 @@ fn archive(root: &Path, real: &Path, original: Option<&[u8]>) -> io::Result<Stri
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
+    // Also used to name the private source-side quarantine on another volume.
+    use std::hash::{BuildHasher, RandomState};
     let nonce = format!(
-        "{now:?}:{}:{}",
+        "{now:?}:{}:{}:{}",
         std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
+        SEQ.fetch_add(1, Ordering::Relaxed),
+        RandomState::new().hash_one(now)
     );
     let id = format!("{prefix}{}", version(nonce.as_bytes()));
     let entry = Entry {
@@ -294,14 +301,16 @@ fn archive(root: &Path, real: &Path, original: Option<&[u8]>) -> io::Result<Stri
     }
     reserve(&db, &entry)?;
     let dir = db.join(&entry.id);
-    mkdir(&dir)?;
-    let result = (|| {
-        let mut f = new_file(&dir.join("entry.json"))?;
+    let mut staging = cross_volume::Staging::default();
+    staging.mkdir(&dir)?;
+    let copied = (|| {
+        let mut f = staging.create(&dir.join("entry.json"))?;
         f.write_all(&info)?;
         f.sync_all()?;
+        drop(f);
         let source = if let Some(bytes) = original {
             let pending = dir.join("pending");
-            let mut f = new_file(&pending)?;
+            let mut f = staging.create(&pending)?;
             f.write_all(bytes)?;
             f.sync_all()?;
             pending
@@ -315,19 +324,23 @@ fn archive(root: &Path, real: &Path, original: Option<&[u8]>) -> io::Result<Stri
         if inspect(&source)?.is_dir() != is_dir {
             return Err(denied());
         }
-        // Never fall back to copy + unlink. The payload's arrival commits the record.
-        fs::rename(source, dir.join("data"))
-    })();
-    if let Err(err) = result {
-        if directory(&dir, false).is_ok() {
-            let _ = fs::remove_file(dir.join("pending"));
-            let _ = fs::remove_file(dir.join("entry.json"));
-            let _ = fs::remove_dir(dir);
+        match cross_volume::rename_new(&source, &dir.join("data")) {
+            Ok(()) => Ok(None),
+            Err(e) if original.is_none() && e.kind() == ErrorKind::CrossesDevices => {
+                cross_volume::publish(&source, &dir, &entry, &mut staging).map(Some)
+            }
+            Err(e) => Err(e),
         }
-        return Err(err);
-    }
+    })()?;
+    // No error after publication may roll back the record, even if the source
+    // was concurrently modified or removal only succeeded in part.
+    staging.commit();
     let synced = sync_dir(&dir);
-    if original.is_some() {
+    if let Some(copy) = copied {
+        synced
+            .and_then(|_| copy.retire(root, real, &dir, &entry))
+            .map_err(|cause| Error::new(cause.kind(), RetainedTrash { id: entry.id.clone(), cause }))?;
+    } else if original.is_some() {
         synced?; // no replacement without a durable backup
     } else if let Some(parent) = real.parent() {
         let _ = sync_dir(parent); // already moved; don't report a failed deletion
@@ -396,6 +409,26 @@ pub(super) fn save_as(root: &Path, target: &Path, content: &[u8]) -> io::Result<
         let _ = fs::remove_file(target);
     }
     result
+}
+
+#[derive(Debug)]
+struct RetainedTrash {
+    id: String,
+    cause: Error,
+}
+
+impl std::fmt::Display for RetainedTrash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Trash copy retained ({}): {}", self.id, self.cause)
+    }
+}
+
+impl std::error::Error for RetainedTrash {}
+
+/// A complete cross-volume payload was published but source retirement failed.
+pub(super) fn retained_trash(error: &io::Error) -> Option<&str> {
+    let retained = error.get_ref()?.downcast_ref::<RetainedTrash>()?;
+    Some(&retained.id)
 }
 
 pub(super) fn trash(root: &Path, real: &Path) -> io::Result<()> {

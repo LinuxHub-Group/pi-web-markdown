@@ -44,17 +44,18 @@ async function portOf(lines) {
   }
 }
 
-export async function fixture(t, { single = false } = {}) {
+export async function fixture(t, { single = false, recoveryVolume } = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-md-api-")));
   const root = join(dir, "临时 库");
   const outside = join(dir, "库外.md");
   const standalone = join(dir, "独立");
   const next = join(dir, "新库");
   const readonly = join(root, "只读.md");
-  const dataDir = join(dir, "app-data");
-  let child;
+  let dataDir = join(dir, "app-data");
+  let child, external;
   t.after(async () => {
     if (child?.kill()) await once(child, "close");
+    if (external) await rm(external, { recursive: true, force: true, maxRetries: 3 });
     await chmod(readonly, 0o600).catch(() => {});
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
@@ -77,7 +78,12 @@ export async function fixture(t, { single = false } = {}) {
   await mkdir(next);
   await writeFile(join(next, "新.md"), "新库");
 
-  await mkdir(dataDir);
+  if (recoveryVolume) {
+    external = await mkdtemp(join(recoveryVolume, "pi-md-api-recovery-"));
+    dataDir = await realpath(external);
+  } else {
+    await mkdir(dataDir);
+  }
   const token = randomUUID();
   const args = rust ? [root, standalone, next] : [root, "--no-open", "--hostname=127.0.0.1", "--port=0"];
   if (rust && single) args.push("single");
