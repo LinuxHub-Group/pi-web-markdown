@@ -327,6 +327,8 @@ fn create_main_window(app: &AppHandle, url: &str, state: &Arc<AppState>) -> Resu
                     Some("pick-file") => {
                         std::thread::spawn(move || choose_file(&app));
                     }
+                    #[cfg(windows)]
+                    Some("reveal") => reveal::request(&app),
                     _ => {}
                 }
                 return false;
@@ -348,6 +350,10 @@ fn create_main_window(app: &AppHandle, url: &str, state: &Arc<AppState>) -> Resu
             }
             NewWindowResponse::Deny
         });
+    #[cfg(windows)]
+    {
+        builder = builder.initialization_script(reveal::bridge(*state.port.lock().unwrap()));
+    }
     if let Some(saved) = cfg.window.as_ref() {
         // Legacy configs stored physical pixels; convert them with the scale
         // factor of the primary monitor.
@@ -498,6 +504,108 @@ fn notify_host(app: &AppHandle, payload: serde_json::Value) {
             }
         }
         std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+// No HTTP endpoint or path-bearing navigation. A pi-md:// link alone cannot
+// ask Explorer to do anything: retrieve a pending click from the app page.
+#[cfg(windows)]
+mod reveal {
+    use super::*;
+
+    fn app_page(port: u16) -> String {
+        format!("window === top && location.origin === 'http://127.0.0.1:{port}' && location.pathname === '/'")
+    }
+
+    pub(super) fn bridge(port: u16) -> String {
+        r#"(() => {
+            if (!(APP_PAGE)) return;
+            let pending;
+            function finish(id, ok) {
+                if (pending?.id !== id) return;
+                clearTimeout(pending.timer);
+                pending.resolve(ok);
+                pending = undefined;
+            }
+            function reveal(root, path) {
+                if (pending || !navigator.userActivation?.isActive) return Promise.resolve(false);
+                return new Promise(resolve => {
+                    const id = crypto.getRandomValues(new Uint32Array(1))[0];
+                    const timer = setTimeout(() => finish(id, false), 10000);
+                    pending = { id, resolve, timer, request: [id, root, path] };
+                    try { location.href = 'pi-md://reveal'; } catch { finish(id, false); }
+                });
+            }
+            reveal.take = () => {
+                if (!pending) return;
+                const request = pending.request;
+                pending.request = undefined;
+                return request;
+            };
+            reveal.finish = finish;
+            Object.defineProperty(window, '__PI_MD_REVEAL__', { value: Object.freeze(reveal) });
+        })();"#.replace("APP_PAGE", &app_page(port))
+    }
+
+    pub(super) fn request(app: &AppHandle) {
+        let Some(window) = app.get_webview_window("main") else { return };
+        let state = app.state::<Arc<AppState>>().inner().clone();
+        let page = app_page(*state.port.lock().unwrap());
+        let take = format!("({page}) && window.__PI_MD_REVEAL__?.take()");
+        let reply = window.clone();
+        let _ = window.eval_with_callback(take, move |result| {
+            let Ok((id, root, path)) = serde_json::from_str::<(u32, String, String)>(&result) else {
+                return;
+            };
+            let (state, page, reply) = (state.clone(), page.clone(), reply.clone());
+            std::thread::spawn(move || {
+                let server = state.server.lock().unwrap().clone();
+                let ok = server.is_some_and(|s| s.with_reveal_target(&root, &path, select));
+                let _ = reply.eval(format!("if ({page}) window.__PI_MD_REVEAL__?.finish({id}, {ok})"));
+            });
+        });
+    }
+
+    fn select(path: &Path) -> bool {
+        use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoInitialize(reserved: *const c_void) -> i32;
+            fn CoUninitialize();
+            fn CoTaskMemFree(ptr: *mut c_void);
+        }
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHParseDisplayName(
+                name: *const u16, context: *mut c_void, item: *mut *mut c_void,
+                attributes: u32, out: *mut u32,
+            ) -> i32;
+            fn SHOpenFolderAndSelectItems(
+                item: *const c_void, count: u32, children: *const *const c_void, flags: u32,
+            ) -> i32;
+        }
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        const SFGAO_FILESYSTEM: u32 = 0x40000000;
+        const SFGAO_LINK: u32 = 0x10000;
+        let mut attributes = 0;
+        let mut item = ptr::null_mut();
+        // The worker owns its COM apartment. cidl=0 takes one absolute PIDL,
+        // opens the parent and selects that item, even for a directory.
+        unsafe {
+            if CoInitialize(ptr::null()) < 0 {
+                return false;
+            }
+            let requested = SFGAO_FILESYSTEM | SFGAO_LINK;
+            let hr = SHParseDisplayName(
+                name.as_ptr(), ptr::null_mut(), &mut item, requested, &mut attributes,
+            );
+            let ok = hr == 0 && !item.is_null()
+                && attributes & requested == SFGAO_FILESYSTEM
+                && SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0) == 0;
+            CoTaskMemFree(item);
+            CoUninitialize();
+            ok
+        }
     }
 }
 

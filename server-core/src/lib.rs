@@ -3,6 +3,8 @@
 mod attachments;
 pub mod dropped;
 mod recovery;
+#[cfg(any(windows, test))]
+mod reveal;
 mod search;
 mod text_format;
 

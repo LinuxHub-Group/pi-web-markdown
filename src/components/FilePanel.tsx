@@ -58,6 +58,25 @@ function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
   return out;
 }
 
+function RowMenu({ node, locale, open }: {
+  node: TreeNode; locale: string; open: FilePanelProps["onRowContextMenu"];
+}) {
+  const title = label(locale, "md.moreActions");
+  return (
+    <button type="button" className="md-row-menu" title={title} aria-label={`${title}: ${node.name}`}
+      aria-haspopup="menu" onKeyDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation();
+        const { right, bottom } = event.currentTarget.getBoundingClientRect();
+        open({ type: node.type, path: node.path, name: node.name }, right, bottom);
+      }}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <circle cx="2.5" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13.5" cy="8" r="1.4" />
+      </svg>
+    </button>
+  );
+}
+
 function TreeRows({
   nodes, depth, expanded, onToggle, activePath, onOpen, openFiles, onClose, onSave, locale, onRowContextMenu,
 }: {
@@ -103,6 +122,7 @@ function TreeRows({
                   <FolderIcon size={14} open={open} />
                 </span>
                 <span className="md-tree-name is-dir">{node.name}</span>
+                <RowMenu node={node} locale={locale} open={onRowContextMenu} />
               </div>
               {open && node.children && node.children.length > 0 && (
                 <TreeRows
@@ -148,6 +168,7 @@ function TreeRows({
               {getFileIcon(node.name, 14)}
             </span>
             <span className="md-tree-name">{node.name}</span>
+            <RowMenu node={node} locale={locale} open={onRowContextMenu} />
             {opened && (
               <TabActions
                 dirty={opened.dirty}

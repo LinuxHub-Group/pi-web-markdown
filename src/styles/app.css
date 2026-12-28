@@ -257,11 +257,51 @@
   font-size: 11px;
 }
 
+.md-row-menu {
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.md-row-menu:hover, .md-row-menu:focus-visible {
+  color: var(--text);
+  background: var(--bg-selected);
+}
+
+@media (hover: hover) {
+  .md-tree-row:not(:hover):not(:focus-within) .md-row-menu { visibility: hidden; }
+}
+
+.md-menu-notice {
+  position: fixed;
+  z-index: 1001;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--bg-panel);
+  color: var(--text);
+  pointer-events: none;
+}
+
 /* File tree context menu. */
 .md-ctx-menu {
   position: fixed;
   z-index: 1000;
   min-width: 148px;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 7px;

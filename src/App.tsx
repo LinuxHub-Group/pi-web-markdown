@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useReading } from "@/hooks/useReading";
+import { copyText } from "@/lib/clipboard";
 import { assetPayload } from "@/lib/attachments";
 import { Outline } from "@/components/Outline";
 import { SearchPanel } from "@/components/SearchPanel";
@@ -16,7 +17,7 @@ import { FilePanel } from "@/components/FilePanel";
 import { OpenFiles, type OpenFileItem } from "@/components/OpenFiles";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
-import { getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
 import type { DeleteTarget, FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
 
 function readStored(key: string): string | null {
@@ -145,6 +146,12 @@ export function App() {
   // File tree context menu and inline create / rename.
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; target: TreeMenuTarget } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const [menuNotice, setMenuNotice] = useState<{ key: string } | null>(null);
+  useEffect(() => {
+    if (!menuNotice) return;
+    const timeout = window.setTimeout(() => setMenuNotice(null), 2400);
+    return () => window.clearTimeout(timeout);
+  }, [menuNotice]);
   const [treeEdit, setTreeEdit] = useState<TreeEdit | null>(null);
   const treeEditRef = useRef<TreeEdit | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -178,6 +185,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [openMenuOpen, setOpenMenuOpen] = useState(false);
   const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
+  const reveal = (window as Window & { __PI_MD_REVEAL__?: (root: string, path: string) => Promise<boolean> }).__PI_MD_REVEAL__;
   const viewerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { writeStored("pi-md:mode", mode); }, [mode]);
@@ -190,6 +198,7 @@ export function App() {
     if (dir !== rootDirRef.current) {
       treeRequest.current++;
       setRecovery(null);
+      setMenuNotice(null);
       setPanel("files");
       setDeleteTarget(null);
       setCtxMenu(null);
@@ -258,7 +267,9 @@ export function App() {
     setEditError(null);
   }, []);
 
+  const menuOrigin = useRef<HTMLElement | null>(null);
   const openTreeMenu = useCallback((target: TreeMenuTarget, x: number, y: number) => {
+    menuOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setCtxMenu({ x, y, target });
   }, []);
 
@@ -542,11 +553,33 @@ export function App() {
     }
   }, [applyRenameToTabs, clearTreeEdit, expandDir, loadTree, openRelative]);
 
+  // Anchor the actual localized menu within the viewport, including long labels.
+  useLayoutEffect(() => {
+    const menu = ctxMenuRef.current;
+    if (!menu || !ctxMenu) return;
+    menu.style.left = `${Math.max(4, Math.min(ctxMenu.x, window.innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(ctxMenu.y, window.innerHeight - menu.offsetHeight - 4))}px`;
+    menu.querySelector("button")?.focus({ preventScroll: true });
+  }, [ctxMenu]);
+
   // Dismiss the context menu on outside click, Escape, scrolling or window blur.
   useEffect(() => {
     if (!ctxMenu) return;
     const close = () => setCtxMenu(null);
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    const onScroll = (event: Event) => { if (event.target !== ctxMenuRef.current) close(); };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" || event.key === "Tab") {
+        close();
+        menuOrigin.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const buttons = Array.from(ctxMenuRef.current?.querySelectorAll("button") ?? []);
+      if (!buttons.length) return;
+      event.preventDefault();
+      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+    };
     const onPointerDown = (event: PointerEvent) => {
       if (!ctxMenuRef.current?.contains(event.target as Node)) close();
     };
@@ -554,13 +587,13 @@ export function App() {
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [ctxMenu]);
 
@@ -905,10 +938,21 @@ export function App() {
       danger: true,
       run: () => requestDelete(target),
     });
-    if (target.type === "file") {
-      menuEntries.push(rename(), "sep", remove());
-    } else if (target.type === "dir") {
-      menuEntries.push(newFile(target.path), newDir(target.path), "sep", rename(), "sep", remove());
+    if (target.type !== "root") {
+      if (target.type === "dir") menuEntries.push(newFile(target.path), newDir(target.path), "sep");
+      const notify = (key: string) => {
+        if (rootDir === rootDirRef.current) setMenuNotice({ key });
+      };
+      const copy = (path: string) => void copyText(path).then(() => notify("md.copied"), () => notify("md.copyFailed"));
+      menuEntries.push(
+        { key: "copy-path", text: label(locale, "md.copyPath"), run: () => copy(absoluteClipboardPath(rootDir, target.path)) },
+        { key: "copy-relative", text: label(locale, "md.copyRelativePath"), run: () => copy(target.path) },
+      );
+      if (isDesktop && reveal) menuEntries.push({
+        key: "reveal", text: label(locale, "md.reveal"),
+        run: () => void reveal(rootDir, target.path).catch(() => false).then(ok => { if (!ok) notify("md.revealFailed"); }),
+      });
+      menuEntries.push("sep", rename(), "sep", remove());
     } else {
       menuEntries.push(newFile(""), newDir(""));
       if (!target.blank) {
@@ -921,10 +965,6 @@ export function App() {
       }
     }
   }
-  const menuLeft = ctxMenu ? Math.max(4, Math.min(ctxMenu.x, window.innerWidth - 176)) : 0;
-  const menuTop = ctxMenu
-    ? Math.max(4, Math.min(ctxMenu.y, window.innerHeight - (menuEntries.length * 30 + 16)))
-    : 0;
   const deleteDirty = deleteTarget
     ? tabs.some((tab) => {
       if (!tabIsDirty(tab)) return false;
@@ -1277,12 +1317,12 @@ export function App() {
           onConfirm={() => void confirmDelete()}
         />
       )}
+      {menuNotice && <div className="md-menu-notice" role="status">{label(locale, menuNotice.key)}</div>}
       {ctxMenu && (
         <div
           ref={ctxMenuRef}
           className="md-ctx-menu"
           role="menu"
-          style={{ left: menuLeft, top: menuTop }}
           onContextMenu={(event) => event.preventDefault()}
         >
           {menuEntries.map((entry, index) => (

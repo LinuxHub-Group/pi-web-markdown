@@ -17,6 +17,12 @@ export function encodeFilePathForApi(filePath: string): string {
   return segments.map(encodeURIComponent).join("/");
 }
 
+/** The tree and relative Markdown links use slash paths. Explorer expects native paths. */
+export function absoluteClipboardPath(root: string, path: string): string {
+  const absolute = joinFilePath(root, path);
+  return /^(?:[a-z]:\/|\/\/)/i.test(absolute) ? absolute.replaceAll("/", "\\") : absolute;
+}
+
 export function getFileName(filePath: string): string {
   const normalized = normalizeFilePathSlashes(filePath).replace(/\/+$/, "");
   return normalized.split("/").pop() ?? normalized;
