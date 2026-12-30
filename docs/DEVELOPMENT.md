@@ -99,7 +99,7 @@
 
 - 主分支为 `main`，提交信息使用简短英文祈使句，一次提交只做一件事。
 - 版本号需同时存在于五处：`package.json`、`package-lock.json`（两处）、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`。发布工作流会校验它们一致，标签必须是 `v<version>`。
-- 提交与标签使用中性身份，不把个人姓名、邮箱、本机路径带进仓库。推送前扫描个人用户名、工作区目录名与用户目录绝对路径等字样。
+- 本人提交和手动创建标签时，使用自己的 GitHub 用户名和账号设置中提供的 `noreply` 邮箱，不要用项目名拼写邮箱。提交前用 `git var GIT_AUTHOR_IDENT` 和 `git var GIT_COMMITTER_IDENT` 核对身份。推送前检查文件和提交信息，避免泄露私人邮箱、本机用户名、工作区目录名和用户目录绝对路径。
 - 手动发布流程与输入项说明见 [BUILD.md](BUILD.md)。
 
 ## 验证

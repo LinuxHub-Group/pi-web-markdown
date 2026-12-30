@@ -124,7 +124,7 @@ npm run pack:installer
 
 ## 发布前检查清单
 
-- 仓库中不出现本机用户名、个人目录或绝对路径；提交作者使用中性身份。
+- 仓库中不出现本机用户名、个人目录或绝对路径；按[开发约定](DEVELOPMENT.md#提交版本与发布)核对 GitHub 用户名和账号提供的 `noreply` 邮箱。
 - 没有把 `dist/`、`node_modules/`、`server-core/target/`、`src-tauri/target/`、`src-tauri/resources/`、`src-tauri/gen/`、`release/` 或 exe 纳入提交。
 - `README.md` 的截图来自示例文档，不含个人信息。
 - 版本号与标签一致，`git status` 干净。
