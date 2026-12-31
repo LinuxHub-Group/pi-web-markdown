@@ -639,8 +639,7 @@ pre.md-disk-text {
   white-space: nowrap;
 }
 
-.md-open-row .md-tab-action,
-.md-tree-row .md-tab-action {
+.md-tab-action {
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -656,14 +655,12 @@ pre.md-disk-text {
   cursor: pointer;
 }
 
-.md-open-row .md-tab-action:hover,
-.md-tree-row .md-tab-action:hover {
+.md-tab-action:enabled:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 
-.md-open-row .md-tab-action:focus-visible,
-.md-tree-row .md-tab-action:focus-visible {
+.md-tab-action:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -680,31 +677,26 @@ pre.md-disk-text {
   opacity: 1;
 }
 
-.md-open-row .md-tab-save,
-.md-tree-row .md-tab-save {
+.md-tab-save {
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 700;
 }
 
-.md-open-row .md-tab-save .md-tab-save-icon,
-.md-tree-row .md-tab-save .md-tab-save-icon {
+.md-tab-save-icon {
   display: none;
 }
 
-.md-open-row .md-tab-save:enabled:hover .md-tab-m,
-.md-tree-row .md-tab-save:enabled:hover .md-tab-m {
+.md-tab-save:enabled:is(:hover, :focus-visible) .md-tab-m {
   display: none;
 }
 
-.md-open-row .md-tab-save:enabled:hover .md-tab-save-icon,
-.md-tree-row .md-tab-save:enabled:hover .md-tab-save-icon {
+.md-tab-save:enabled:is(:hover, :focus-visible) .md-tab-save-icon {
   display: block;
 }
 
-.md-open-row .md-tab-save:disabled,
-.md-tree-row .md-tab-save:disabled {
+.md-tab-save:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -911,35 +903,8 @@ pre.md-disk-text {
   background: var(--md-selection);
 }
 
-.md-save-slot { flex-shrink: 0; }
-.md-save-button {
-  display: grid;
-  place-items: center;
-  width: var(--md-control);
-  height: var(--md-control);
-  border-radius: 7px;
-  border: 1px solid transparent;
-  padding: 0;
-  background: var(--accent);
-  color: var(--accent-contrast);
-  cursor: pointer;
-}
-
-.md-save-button:enabled:hover, .md-start-action.is-primary:hover { filter: brightness(1.05); }
-.md-app .md-topbar .md-save-button:focus-visible,
+.md-start-action.is-primary:hover { filter: brightness(1.05); }
 .md-app .md-empty .md-start-action.is-primary:focus-visible { outline-offset: 2px; }
-.md-save-button:disabled {
-  color: var(--text-dim);
-  background: transparent;
-  border-color: var(--border);
-  pointer-events: none;
-}
-.md-save-button.is-saved { color: var(--success); }
-.md-save-button[aria-busy="true"] { color: var(--accent); }
-@media (prefers-reduced-motion: no-preference) {
-  .md-save-button[aria-busy="true"] svg { animation: md-saving 900ms linear infinite; }
-}
-@keyframes md-saving { to { transform: rotate(1turn); } }
 
 .md-topbar .file-viewer-mode-button:disabled {
   opacity: .5;

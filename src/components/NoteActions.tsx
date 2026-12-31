@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { canSaveTab, type OpenTab } from "@/lib/documents";
+import { canSaveTab, tabIsDirty, type OpenTab } from "@/lib/documents";
+import { SaveMarker } from "./OpenFiles";
 import { editableNote, needsSafeWrap, readOnlyMessage } from "@/lib/notes";
 import { label } from "@/lib/ui-labels";
 import type { ViewMode } from "@/types";
@@ -86,26 +87,36 @@ function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode, enabled }:
   );
 }
 
+export function NoteTitle({ tab, locale, onSave }: { tab: OpenTab; locale: string; onSave: () => void }) {
+  if (!tab.file) return null;
+  const dirty = tabIsDirty(tab);
+  return (
+    <>
+      <strong title={tab.file.abs}>{tab.file.name}</strong>
+      {dirty && <SaveMarker locale={locale} canSave={canSaveTab(tab)} saving={tab.saving}
+        conflict={!!tab.conflict} onSave={onSave} />}
+      <span className="sr-only" role="status">
+        {tab.saving ? label(locale, "md.saving") : !dirty && tab.saveFeedback?.saved ? label(locale, "md.saved") : null}
+      </span>
+    </>
+  );
+}
+
 interface NoteActionsProps extends QuickOutlineProps {
   tab: OpenTab;
   previewLabel: string;
   wrapLines: boolean;
   onWrap: () => void;
   onMode: (mode: ViewMode) => void;
-  onSave: () => void;
 }
 
-export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap, onMode, onSave, viewerRef, getHeadings, onJump }: NoteActionsProps) {
-  const { file, saving, conflict } = tab;
+export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap, onMode, viewerRef, getHeadings, onJump }: NoteActionsProps) {
+  const { file } = tab;
   if (!file) return null;
   const editable = editableNote(file);
   const hint = editable ? undefined : label(locale, readOnlyMessage(file));
   const wrap = label(locale, "md.wrap");
   const canWrap = file.kind === "text" ? !needsSafeWrap(tab.draft?.toString() ?? file.content ?? "") : editable && mode !== "preview";
-  const saved = !saving && tab.saveFeedback?.saved && tab.draft === null;
-  const saveLabel = label(locale, saving ? "md.saving" : saved ? "md.saved" : "md.save");
-  const saveTitle = conflict ? label(locale, "md.saveBlocked")
-    : hint ?? (saving || saved ? saveLabel : `${label(locale, "md.saveFile")} (Ctrl+S)`);
   return (
     <>
       <QuickOutline locale={locale} viewerRef={viewerRef} getHeadings={getHeadings} mode={mode} onJump={onJump}
@@ -127,15 +138,6 @@ export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap
           </button>;
         })}
       </div>
-      <span title={saveTitle} className="md-save-slot">
-        <button type="button" className={`md-save-button${saved ? " is-saved" : ""}`} disabled={!canSaveTab(tab)}
-          aria-label={saveLabel} aria-live="polite" aria-busy={!!saving} aria-keyshortcuts="Control+s Meta+s" onClick={onSave}
-          onMouseDown={event => event.preventDefault()}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-            <path d={saving ? "M21 12a9 9 0 1 1-9-9" : saved ? "M4 12l5 5L20 6" : "M4 3h12l5 5v13H3V3zM7 3v6h9V3M7 21v-8h10v8"} />
-          </svg>
-        </button>
-      </span>
     </>
   );
 }

@@ -52,7 +52,6 @@ const LABELS: Record<string, Record<string, string>> = {
   "md.saveBlocked": { "zh-CN": "请先处理磁盘版本冲突", "zh-TW": "請先處理磁碟版本衝突", en: "Resolve the disk conflict before saving", ko: "저장하기 전에 디스크 충돌을 해결하세요", ru: "Перед сохранением разрешите конфликт версий" },
   "md.sourceModeHint": { "zh-CN": "Ctrl+V 粘贴为 Markdown，Ctrl+Shift+V 粘贴纯文本", "zh-TW": "Ctrl+V 貼上為 Markdown，Ctrl+Shift+V 貼上純文字", en: "Ctrl+V: paste as Markdown; Ctrl+Shift+V: paste plain text", ko: "Ctrl+V: Markdown으로 붙여넣기, Ctrl+Shift+V: 일반 텍스트로 붙여넣기", ru: "Ctrl+V — вставить как Markdown, Ctrl+Shift+V — вставить простой текст" },
   "md.splitModeHint": { "zh-CN": "左侧预览，右侧源代码（可编辑）", "zh-TW": "左側預覽，右側原始碼（可編輯）", en: "Preview on the left, editable source on the right", ko: "왼쪽 미리 보기, 오른쪽 편집 가능한 소스", ru: "Слева предпросмотр, справа редактор исходника" },
-  "md.save": { "zh-CN": "保存", "zh-TW": "儲存", en: "Save", ko: "저장", ru: "Сохранить" },
   "md.saving": { "zh-CN": "保存中…", "zh-TW": "儲存中…", en: "Saving…", ko: "저장 중…", ru: "Сохранение…" },
   "md.saved": { "zh-CN": "已保存", "zh-TW": "已儲存", en: "Saved", ko: "저장됨", ru: "Сохранено" },
   "md.unsaved": { "zh-CN": "未保存", "zh-TW": "未儲存", en: "Unsaved", ko: "저장 안 됨", ru: "Не сохранено" },

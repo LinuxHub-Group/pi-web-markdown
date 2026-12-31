@@ -17,7 +17,7 @@ cargo test --manifest-path server-core/Cargo.toml --locked
 
 `npm test` 依次跑 `test:paste`、`test:documents`、`test:reading` 和 `test:api`（默认浏览器宿主）。PowerShell 用 `$env:PI_MD_TEST_BACKEND='rust'` 后运行 `npm run test:api`，完成后 `Remove-Item Env:PI_MD_TEST_BACKEND`。两端复用同一批临时目录用例。具体请求、错误码和宿主差异见[文件服务回归](../tests/api/README.md)。
 
-Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs)及[缩进](../tests/indent.test.mjs) 21 项、[文档与模拟 IndexedDB](../tests/documents.test.mjs)及[笔记权限](../tests/notes.test.mjs) 19 项、[阅读导航](../tests/reading.test.mjs)、[静态渲染](../tests/preview.test.mjs)、[只读视图](../tests/readonly.test.mjs)和[操作栏](../tests/note-actions.test.mjs) 37 项、浏览器宿主 54 项、模拟桌面宿主 56 项、Rust 拖入、回收、定位策略和 CLI 共 14 项，合计 201 项全部通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
+Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs)及[缩进](../tests/indent.test.mjs) 21 项、[文档与模拟 IndexedDB](../tests/documents.test.mjs)及[笔记权限](../tests/notes.test.mjs) 19 项、[阅读导航](../tests/reading.test.mjs)、[静态渲染](../tests/preview.test.mjs)、[只读视图](../tests/readonly.test.mjs)和[操作栏](../tests/note-actions.test.mjs) 38 项、浏览器宿主 54 项、模拟桌面宿主 56 项、Rust 拖入、回收、定位策略和 CLI 共 14 项，合计 202 项全部通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
 
 原有覆盖风险不再作为 TODO：读取 A，草稿 B，外部程序写 C，即使相同大小与时间戳且没有 SSE，写入仍返回 409，磁盘保留 C。没有版本的旧保存请求返回 428。该检查不能阻止外部进程在最后一次核验和替换之间写入。
 
@@ -27,7 +27,7 @@ Linux 隔离样例已核对 LF / CRLF 分别带和不带签名时的读取、修
 
 **Windows 实机待测**：
 
-1. 隐藏文件树，切换「预览 / 源码 / 分栏」，确认分栏始终左预览、右编辑，各占 50%。按 `Ctrl+S` 或点顶栏保存后不退出编辑。保存过程中继续输入或切到另一篇，旧响应不得让新草稿显示已保存。测试只读原因、禁用状态及切换库后独立文件的监听标记。
+1. 隐藏文件树，切换「预览 / 源码 / 分栏」，确认分栏始终左预览、右编辑，各占 50%。修改后顶栏文件名旁出现 `M`，右上角没有独立保存按钮。悬停或键盘聚焦 `M` 时显示保存图标。点击它或按 `Ctrl+S`，保存成功后 `M` 消失，视图不变。再展开侧栏，验证两处 `M` 同步。保存过程中继续输入或切到另一篇，旧响应不得清除新草稿的 `M`。测试只读原因、禁用状态及切换库后独立文件的监听标记。
 2. 选中包含空行的多行 C 代码，测试 `Tab`、`Shift+Tab`、原生撤销、中文输入法选词、`Esc` 后焦点移动。切换自动换行，核对代码行号、复制内容、切回标签保留选择且不新增 `M`。
 3. 同时打开库内外两个同名文件，修改其中一个，再筛选或隐藏侧栏。用顶栏「切换文件」核对目录、当前文件和未保存标记。试用鼠标、方向键和回车切换；`Esc` 和点击外部应只收起列表。切换后检查草稿和滚动位置。
 4. 用两个和三个标题的笔记核对快速目录的禁用和启用状态。打开目录后按上下键、回车或 `Esc`，确认跳转正确、侧栏未切换。用 100% / 125% 缩放拖动侧栏，检查路径、文件统计和模式文字依次隐藏，过窄时操作组整体换行。固定窗口宽度反复切换视图、编辑和保存，检查按钮位置和顶栏高度不变。

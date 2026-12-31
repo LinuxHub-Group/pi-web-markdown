@@ -15,7 +15,7 @@ const vite = await createServer({
   server: { middlewareMode: true, watch: null, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
-const { NoteActions } = await vite.ssrLoadModule('/src/components/NoteActions.tsx');
+const { NoteActions, NoteTitle } = await vite.ssrLoadModule('/src/components/NoteActions.tsx');
 const { FilePanel } = await vite.ssrLoadModule('/src/components/FilePanel.tsx');
 const { OpenFiles } = await vite.ssrLoadModule('/src/components/OpenFiles.tsx');
 const { FileSwitcher, OpenTabList } = await vite.ssrLoadModule('/src/components/FileSwitcher.tsx');
@@ -29,28 +29,28 @@ const saving = { ...edited, saving: true };
 const result = { version: 'b', size: 1, mtime: 1 };
 const saved = savedTab(saving, 'B', result);
 
-function render(tab, preferred = 'split') {
+function renderTools(tab, preferred = 'split') {
   return renderToStaticMarkup(createElement(NoteActions, {
     tab, mode: documentMode(tab.file, preferred), locale: 'zh-CN', previewLabel: '预览',
     wrapLines: tab.wrapLines ?? wrapsByDefault(tab.file), viewerRef: { current: null }, getHeadings: () => [],
   }));
 }
-const saveButton = html => html.match(/<button [^>]*class="md-save-button[^>]*>/)?.[0];
+const renderTitle = tab => renderToStaticMarkup(createElement(NoteTitle, { tab, locale: 'zh-CN', onSave() {} }));
+const render = (tab, mode) => renderTitle(tab) + renderTools(tab, mode);
+const saveButton = html => html.match(/<button [^>]*class="md-tab-action md-tab-save"[^>]*>/)?.[0];
 const wrapButton = html => html.match(/<button [^>]*md-wrap-toggle[^>]*>/)?.[0];
 
-test('toolbar: outline, wrap, view modes and icon-only save keep their slots across modes and save states', () => {
+test('toolbar: outline, wrap and view modes keep their slots with no separate save button', () => {
   for (const tab of [original, edited, saving, saved]) {
     for (const mode of ['preview', 'source', 'split']) {
-      const html = render(tab, mode);
+      const html = renderTools(tab, mode);
       const buttons = html.match(/<button [^>]*>/g);
-      assert.equal(buttons.length, 6);
+      assert.equal(buttons.length, 5);
       assert.match(buttons[0], /aria-label="文档大纲".*disabled/);
       assert.equal(buttons[1], wrapButton(html));
       assert.equal(buttons[1].includes('disabled'), mode === 'preview');
       assert.deepEqual(buttons.slice(2, 5).map(button => button.match(/aria-label="([^"]+)"/)[1]), ['预览', '源码', '分栏']);
-      assert.equal(buttons[5], saveButton(html));
-      assert.equal(buttons[5].includes('disabled'), tab !== edited);
-      assert.match(html, /class="md-save-button[^>]*><svg .*?<\/svg><\/button>/);
+      assert.doesNotMatch(html, /md-save-slot|md-save-button|md-tab-save/);
     }
   }
 });
@@ -60,20 +60,40 @@ test('toolbar: all three modes stay available, save is discoverable without open
     const html = render(edited, mode);
     assert.match(html, new RegExp(`aria-label="${title}" aria-pressed="true"[^>]*><svg [^>]*aria-hidden="true".*?<span>${title}</span></button>`));
     assert.equal(html.match(/class="file-viewer-mode-button"/g).length, 3);
-    assert.match(saveButton(html), /aria-label="保存"/);
+    assert.match(saveButton(html), /aria-label="保存文件"/);
     assert.doesNotMatch(saveButton(html), /disabled/);
     assert.match(wrapButton(html), new RegExp(`aria-pressed="${mode !== 'preview'}"`));
   }
 });
 
-test('toolbar: saving, saved, conflict and new typing have distinct states and never rebase a later draft', () => {
+test('the filename and sidebar share a clickable M only while the document is dirty', () => {
+  assert.equal(saveButton(renderTitle(original)), undefined);
+  assert.equal(saveButton(renderTitle(editTab(edited, file.content))), undefined);
+  const title = renderTitle(edited);
+  assert.match(title, /A\.md<\/strong><button [^>]*md-tab-save[^>]*><span [^>]*>M<\/span><svg class="md-tab-save-icon"/);
+  assert.match(saveButton(title), /保存文件 \(Ctrl\+S\)/);
+  const row = { dirty: true, canSave: true };
+  const loose = renderToStaticMarkup(createElement(OpenFiles, { locale: 'zh-CN', files: [{ ...row, key: 'A', ...file }] }));
+  const tree = renderToStaticMarkup(createElement(FilePanel, {
+    entries: [{ type: 'file', name: file.name, path: file.name }], locale: 'zh-CN', rootName: 'notes',
+    expanded: new Set(), filter: '', openFiles: { [file.name]: row }, onCreateRoot() {},
+  }));
+  for (const html of [loose, tree]) {
+    assert.equal(saveButton(html), saveButton(title));
+    assert.match(html, /class="md-tab-m"[^>]*>M<\/span>/);
+  }
+});
+
+test('the M stays disabled during save or conflict and survives a newer edit', () => {
   assert.match(saveButton(render(saving)), /disabled.*保存中.*aria-busy="true"/);
-  assert.match(saveButton(render(saved)), /disabled.*已保存/);
+  assert.equal(saveButton(render(saved)), undefined);
+  assert.match(renderTitle(saved), /role="status">已保存/);
   assert.equal(canSaveTab(saved), false);
   const more = savedTab(editTab(saving, 'C'), 'B', result);
   assert.equal(more.draft, 'C');
   assert.equal(more.file.version, 'b');
   assert.equal(canSaveTab(more), true);
+  assert.doesNotMatch(saveButton(render(more)), /disabled/);
   assert.doesNotMatch(render(more), /已保存/);
   assert.doesNotMatch(render(editTab(saved, 'again')), /已保存/);
   const conflict = observeFile(edited, { ...file, version: 'other' });
@@ -103,7 +123,7 @@ test('toolbar: read-only reasons are localized; code can wrap but cannot change 
   assert.match(render(code), /md-wrap-toggle[^>]+aria-pressed="false"/);
   assert.match(render({ ...code, wrapLines: true }), /md-wrap-toggle[^>]+aria-pressed="true"/);
   assert.doesNotMatch(wrapButton(render(code)), /disabled/);
-  assert.match(saveButton(render(code)), /disabled/);
+  assert.equal(saveButton(render(code)), undefined);
   assert.match(wrapButton(render({ ...code, file: { ...code.file, content: 'x'.repeat(512 * 1024 + 1) } })), /disabled/);
 });
 
@@ -117,7 +137,7 @@ test('toolbar: large writable notes keep split, wrap and manual save, but server
   const blocked = render({ ...original, file: { ...big, editable: false, readOnlyReason: 'size' } });
   assert.ok(blocked.includes(label('zh-CN', 'md.readOnlySize')));
   assert.equal(blocked.match(/class="file-viewer-mode-button" disabled/g).length, 3);
-  assert.match(saveButton(blocked), /disabled/);
+  assert.equal(saveButton(blocked), undefined);
 });
 
 test('wrap defaults follow file names; manual choices survive a refresh and never enter a draft', () => {

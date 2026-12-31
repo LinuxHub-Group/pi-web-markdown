@@ -3,7 +3,7 @@ import { lineBreaks } from "@/lib/preview-sections";
 import { useReading } from "@/hooks/useReading";
 import { creationShortcut, documentMode, editableNote, needsVirtualEditor, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
 import { copyText } from "@/lib/clipboard";
-import { NoteActions } from "@/components/NoteActions";
+import { NoteActions, NoteTitle } from "@/components/NoteActions";
 import { EmptyWorkspace, OpenActions, WorkspaceIcon } from "@/components/WorkspaceActions";
 import { assetPayload } from "@/lib/attachments";
 import { SearchField, SearchPanel } from "@/components/SearchPanel";
@@ -1339,18 +1339,15 @@ export function App() {
           </button>
           <FileSwitcher tabs={tabs} activeKey={activeKey} locale={locale} onActivate={activateTab} />
           <div className="md-topbar-path">
-            {file ? (
+            {file && activeTab ? (
               <>
-                <strong title={file.abs}>{file.name}</strong>
+                <NoteTitle tab={activeTab} locale={locale} onSave={() => void saveTab(activeTab.key)} />
                 {!editable && <span className="md-readonly-label" title={readOnlyHint}>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                     <rect x="4" y="10" width="16" height="11" rx="2" /><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3" />
                   </svg>
                   <span>{label(locale, "md.readOnly")}</span>
                 </span>}
-                {activeTab && tabIsDirty(activeTab) && (
-                  <span className="md-dirty-dot" role="img" title={label(locale, "md.unsaved")} aria-label={label(locale, "md.unsaved")} />
-                )}
                 {dirPart && <span className="md-topbar-dir" title={dirPart}>{dirPart}</span>}
               </>
             ) : (
@@ -1377,7 +1374,7 @@ export function App() {
               viewerRef={viewerRef} previewLabel={t("i18n.preview")} getHeadings={reading.getHeadings}
               onJump={line => reading.jump(activeTab.abs, line)}
               wrapLines={wrapLines} onWrap={() => updateTab(activeTab.key, tab => ({ ...tab, wrapLines: !wrapLines }))}
-              onMode={item => { setTemporaryMode(null); setMode(item); }} onSave={() => void saveTab(activeTab.key)} />}
+              onMode={item => { setTemporaryMode(null); setMode(item); }} />}
           </div>
         </header>
         {draftFailed && <div className="md-save-status" role="alert">{label(locale, "md.draftFailed")}</div>}

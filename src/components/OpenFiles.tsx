@@ -7,7 +7,31 @@ export interface TabStatus {
   canSave: boolean;
 }
 
-/** Save ("M" → floppy on hover) and close ("x") controls shared by the open-files list and file tree rows. */
+/** One modified-file marker for the current title and both kinds of sidebar row. */
+export function SaveMarker({ canSave, onSave, locale, saving = false, conflict = false }: {
+  canSave: boolean;
+  onSave: () => void;
+  locale: string;
+  saving?: boolean;
+  conflict?: boolean;
+}) {
+  const title = label(locale, saving ? "md.saving" : conflict ? "md.saveBlocked" : canSave ? "md.saveFile" : "md.unsaved");
+  return (
+    <button type="button" className="md-tab-action md-tab-save" disabled={!canSave}
+      title={canSave ? `${title} (Ctrl+S)` : title} aria-label={title} aria-busy={saving}
+      aria-keyshortcuts={canSave ? "Control+s Meta+s" : undefined}
+      onMouseDown={event => event.preventDefault()} onClick={onSave}>
+      <span className="md-tab-m" aria-hidden="true">M</span>
+      <svg className="md-tab-save-icon" width="14" height="14" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+        <polyline points="17 21 17 13 7 13 7 21" />
+        <polyline points="7 3 7 8 15 8" />
+      </svg>
+    </button>
+  );
+}
+
 export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatus & {
   onSave: () => void;
   onClose: () => void;
@@ -23,7 +47,6 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
   useEffect(() => {
     if (!dirty) setConfirming(false);
   }, [dirty]);
-  const saveTitle = label(locale, canSave ? "md.saveFile" : "md.unsaved");
   const closeTitle = label(locale, "md.closeFile");
   if (dirty && confirming) {
     return (
@@ -53,28 +76,7 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
   }
   return (
     <>
-      {dirty && (
-        <button
-          type="button"
-          className="md-tab-action md-tab-save"
-          title={canSave ? `${saveTitle} (Ctrl+S)` : saveTitle}
-          aria-label={saveTitle}
-          disabled={!canSave}
-          onClick={onSave}
-        >
-          <span className="md-tab-m" aria-hidden="true">M</span>
-          <svg
-            className="md-tab-save-icon"
-            width="14" height="14" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-            <polyline points="17 21 17 13 7 13 7 21" />
-            <polyline points="7 3 7 8 15 8" />
-          </svg>
-        </button>
-      )}
+      {dirty && <SaveMarker canSave={canSave} locale={locale} onSave={onSave} />}
       <button
         type="button"
         className="md-tab-action md-tab-close"
