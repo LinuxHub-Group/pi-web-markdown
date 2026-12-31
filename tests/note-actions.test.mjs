@@ -19,6 +19,7 @@ const { NoteActions } = await vite.ssrLoadModule('/src/components/NoteActions.ts
 const { FilePanel } = await vite.ssrLoadModule('/src/components/FilePanel.tsx');
 const { EmptyWorkspace } = await vite.ssrLoadModule('/src/components/WorkspaceActions.tsx');
 const { Outline } = await vite.ssrLoadModule('/src/components/Outline.tsx');
+const { SearchField, SearchPanel } = await vite.ssrLoadModule('/src/components/SearchPanel.tsx');
 const file = { name: 'A.md', abs: '/notes/A.md', content: 'A', version: 'a', editable: true, kind: 'markdown' };
 const original = { id: 'tab', root: '/notes', abs: file.abs, file, draft: null };
 const edited = editTab(original, 'B');
@@ -109,6 +110,34 @@ test('file menu: direct actions on folder and file rows, native absolute paths a
   assert.match(html, /更多操作: FOC, rev.2.md/);
   assert.doesNotMatch(html, /role="button"/);
   assert.match(html, /class="md-tree-link md-file-link"[^>]*>.*?FOC, rev.2.md<\/span><\/button><button [^>]*class="md-row-menu"/);
+});
+
+test('file filter offers full-text search only for a library and seeds the current term', () => {
+  const input = createElement('input', { type: 'search' });
+  const single = renderToStaticMarkup(createElement(SearchField, { locale: 'zh-CN' }, input));
+  assert.doesNotMatch(single, /<button/);
+  for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru']) {
+    const filter = renderToStaticMarkup(createElement(SearchField, { locale, onToggle() {} }, input));
+    const search = renderToStaticMarkup(createElement(SearchPanel, {
+      locale, root: '/notes', revision: 0, initialQuery: 'TIM1_CCR4', onClose() {}, onSelect() {},
+    }));
+    assert.match(filter, /aria-pressed="false"/);
+    assert.match(search, /aria-pressed="true"/);
+    assert.match(search, /value="TIM1_CCR4"/);
+    for (const html of [filter, search]) {
+      assert.ok(html.includes(`aria-label="${label(locale, 'md.fullText')}"`));
+      assert.ok(html.includes(label(locale, 'md.fullTextShort')));
+    }
+  }
+});
+
+test('sidebar outline omits the duplicate header, but quick outline keeps its close button', () => {
+  const outline = embedded => renderToStaticMarkup(createElement(Outline, {
+    locale: 'zh-CN', embedded, headings: [{ line: 1, depth: 1, text: 'FOC' }],
+  }));
+  assert.doesNotMatch(outline(true), /md-side-section-head/);
+  assert.match(outline(true), /FOC/);
+  assert.match(outline(false), /md-side-section-head.*aria-label="关闭"/);
 });
 
 test('empty workspace only offers available actions, with localized labels even when icons stand alone', () => {

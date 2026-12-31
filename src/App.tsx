@@ -6,7 +6,7 @@ import { NoteActions } from "@/components/NoteActions";
 import { EmptyWorkspace, OpenActions, WorkspaceIcon } from "@/components/WorkspaceActions";
 import { assetPayload } from "@/lib/attachments";
 import { Outline } from "@/components/Outline";
-import { SearchPanel } from "@/components/SearchPanel";
+import { SearchField, SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
 import { canSaveTab, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
@@ -1061,6 +1061,7 @@ export function App() {
     return rootName ? `${rootName} / ${parent}` : parent;
   })();
 
+  const showOutline = panel === "outline" && file?.kind === "markdown";
   function browseFiles() {
     setPanel("files");
     setSidebarOpen(true);
@@ -1079,22 +1080,15 @@ export function App() {
           }
         }}>
         <div className="md-sidebar-header">
-          <div className="md-sidebar-brand">
-            <span className="md-notebook"><WorkspaceIcon name="notebook" /></span>
-            <span className="md-brand">Pi Web MarkDown</span>
-          </div>
-          <button
-            type="button"
-            className="md-icon-btn md-settings-gear"
-            onClick={() => setSettingsOpen(true)}
-            title={label(locale, "md.settings")}
-            aria-label={label(locale, "md.settings")}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-          </button>
+          <nav className="md-panel-tabs">
+            <button type="button" aria-pressed={!showOutline} onClick={() => setPanel("files")}>
+              <WorkspaceIcon name="files" />{label(locale, "md.files")}
+            </button>
+            <button type="button" aria-pressed={showOutline} title={label(locale, "md.outline")}
+              disabled={file?.kind !== "markdown"} onClick={() => setPanel("outline")}>
+              <WorkspaceIcon name="outline" />{label(locale, "md.outlineShort")}
+            </button>
+          </nav>
           <button
             type="button"
             className="md-icon-btn"
@@ -1103,9 +1097,21 @@ export function App() {
             aria-label={label(locale, "md.refreshFiles")}
             disabled={!folderOpen}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <path d="M21 3v6h-6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="md-icon-btn"
+            onClick={() => setSettingsOpen(true)}
+            title={label(locale, "md.settings")}
+            aria-label={label(locale, "md.settings")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
           </button>
           {drawerOpen && <button
@@ -1121,55 +1127,44 @@ export function App() {
             </svg>
           </button>}
         </div>
-        <nav className="md-panel-tabs">
-          {(["files", "search", "outline"] as const).map(item => {
-            const title = label(locale, item === "files" ? "md.files" : item === "search" ? "md.searchBody" : "md.outline");
-            return <button key={item} type="button" aria-pressed={item === panel}
-              title={item === "search" ? `${title} (Ctrl+Shift+F)` : title}
-              disabled={item === "search" ? !folderOpen : item === "outline" && file?.kind !== "markdown"}
-              onClick={() => setPanel(item)}>
-              <WorkspaceIcon name={item} />
-              <span>{item === "search" ? label(locale, "md.fullText") : title}</span>
-            </button>;
-          })}
-        </nav>
         {panel === "search" && folderOpen ? (
-          <SearchPanel root={rootDir} locale={locale} revision={revision} onClose={browseFiles}
+          <SearchPanel root={rootDir} initialQuery={filter.trim()} locale={locale} revision={revision} onClose={browseFiles}
             onSelect={(path, line, query) => {
               if (rootDirRef.current !== rootDir) return;
               setDrawerOpen(false);
               reading.jump(joinFilePath(rootDir, path), line, query);
             }} />
-        ) : panel === "outline" ? (
-          <Outline locale={locale} headings={reading.getHeadings()} onClose={browseFiles}
+        ) : showOutline ? (
+          <Outline embedded locale={locale} headings={reading.getHeadings()} onClose={browseFiles}
             onSelect={line => { setDrawerOpen(false); reading.jump(activeTab?.abs ?? "", line); }} />
         ) : <>
-        <div className="md-search md-file-filter">
-          <WorkspaceIcon name="filter" />
-          <input
-            ref={filterInput}
-            type="search"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            onKeyDown={event => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === "Escape" && filter) {
-                event.preventDefault();
-                setFilter("");
-              } else if (event.key === "ArrowDown" || (event.key === "Enter" && filter.trim())) {
-                const first = sidebar.current?.querySelector<HTMLButtonElement>(".md-file-link");
-                if (!first) return;
-                event.preventDefault();
-                if (event.key === "Enter") first.click(); else first.focus();
-              }
-            }}
-            placeholder={label(locale, "md.searchPlaceholder")}
-            aria-label={label(locale, "md.searchPlaceholder")}
-            spellCheck={false}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-          />
+        <div className="md-search">
+          <SearchField locale={locale} onToggle={folderOpen ? () => setPanel("search") : undefined}>
+            <input
+              ref={filterInput}
+              type="search"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Escape" && filter) {
+                  event.preventDefault();
+                  setFilter("");
+                } else if (event.key === "ArrowDown" || (event.key === "Enter" && filter.trim())) {
+                  const first = sidebar.current?.querySelector<HTMLButtonElement>(".md-file-link");
+                  if (!first) return;
+                  event.preventDefault();
+                  if (event.key === "Enter") first.click(); else first.focus();
+                }
+              }}
+              placeholder={label(locale, "md.searchPlaceholder")}
+              aria-label={label(locale, "md.searchPlaceholder")}
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+            />
+          </SearchField>
           {isDesktop && <OpenActions compact locale={locale} />}
         </div>
         <div className="md-tree-scroll" onKeyDown={event => {

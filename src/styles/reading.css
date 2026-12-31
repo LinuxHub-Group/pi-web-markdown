@@ -1,4 +1,4 @@
-.md-outline { scroll-padding-top: calc(var(--md-control) + 8px); }
+.md-quick-panel .md-outline { scroll-padding-top: calc(var(--md-control) + 8px); }
 .md-outline .md-side-section-head {
   position: sticky;
   top: -4px;
