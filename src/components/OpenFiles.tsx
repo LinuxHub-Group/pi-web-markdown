@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getFileIcon } from "./FileIcons";
 import { label } from "@/lib/ui-labels";
 
@@ -14,6 +14,11 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
   locale: string;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const cancel = () => {
+    setConfirming(false);
+    requestAnimationFrame(() => closeButton.current?.focus({ preventScroll: true }));
+  };
   // A saved tab is no longer modified: drop any pending prompt.
   useEffect(() => {
     if (!dirty) setConfirming(false);
@@ -22,32 +27,24 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
   const closeTitle = label(locale, "md.closeFile");
   if (dirty && confirming) {
     return (
-      <span
-        className="md-tab-confirm"
-        onClick={(event) => event.stopPropagation()}
-      >
+      <span className="md-tab-confirm" role="group" aria-label={label(locale, "md.discardChanges")}
+        onKeyDown={event => {
+          if (event.key === "Escape") { event.preventDefault(); cancel(); }
+        }}>
         <span className="md-tab-confirm-text">{label(locale, "md.discardChanges")}</span>
         <button
           type="button"
           className="md-tab-confirm-btn md-tab-discard"
           title={label(locale, "md.discardChanges")}
-          onClick={(event) => {
-            event.stopPropagation();
-            setConfirming(false);
-            onClose();
-          }}
-          onKeyDown={(event) => event.stopPropagation()}
+          onClick={() => { setConfirming(false); onClose(); }}
         >
           {label(locale, "md.yes")}
         </button>
         <button
           type="button"
           className="md-tab-confirm-btn md-tab-cancel"
-          onClick={(event) => {
-            event.stopPropagation();
-            setConfirming(false);
-          }}
-          onKeyDown={(event) => event.stopPropagation()}
+          autoFocus
+          onClick={cancel}
         >
           {label(locale, "md.no")}
         </button>
@@ -63,11 +60,7 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
           title={canSave ? `${saveTitle} (Ctrl+S)` : saveTitle}
           aria-label={saveTitle}
           disabled={!canSave}
-          onClick={(event) => {
-            event.stopPropagation();
-            onSave();
-          }}
-          onKeyDown={(event) => event.stopPropagation()}
+          onClick={onSave}
         >
           <span className="md-tab-m" aria-hidden="true">M</span>
           <svg
@@ -87,12 +80,11 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
         className="md-tab-action md-tab-close"
         title={closeTitle}
         aria-label={closeTitle}
-        onClick={(event) => {
-          event.stopPropagation();
+        ref={closeButton}
+        onClick={() => {
           if (dirty) setConfirming(true);
           else onClose();
         }}
-        onKeyDown={(event) => event.stopPropagation()}
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
           <line x1="2" y1="2" x2="8" y2="8" />
@@ -132,23 +124,13 @@ export function OpenFiles({ files, activeKey, onActivate, onClose, onSave, local
           <div
             key={item.key}
             className={`md-tree-row md-open-row${active ? " is-active" : ""}`}
-            role="button"
-            tabIndex={0}
-            aria-current={active ? "true" : undefined}
             title={item.abs}
-            onClick={() => onActivate(item.key)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                onActivate(item.key);
-              }
-            }}
           >
-            <span style={{ width: 10, flexShrink: 0 }} />
-            <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.85 }}>
-              {getFileIcon(item.name, 14)}
-            </span>
-            <span className="md-tree-name">{item.name}</span>
+            <button type="button" className="md-tree-link md-file-link" aria-current={active ? "true" : undefined}
+              onClick={() => onActivate(item.key)}>
+              {getFileIcon(item.name, 16)}
+              <span className="md-tree-name">{item.name}</span>
+            </button>
             <TabActions
               dirty={item.dirty}
               canSave={item.canSave}

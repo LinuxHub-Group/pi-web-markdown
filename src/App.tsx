@@ -3,6 +3,7 @@ import { useReading } from "@/hooks/useReading";
 import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
 import { copyText } from "@/lib/clipboard";
 import { NoteActions } from "@/components/NoteActions";
+import { EmptyWorkspace, OpenActions, WorkspaceIcon } from "@/components/WorkspaceActions";
 import { assetPayload } from "@/lib/attachments";
 import { Outline } from "@/components/Outline";
 import { SearchPanel } from "@/components/SearchPanel";
@@ -185,16 +186,38 @@ export function App() {
     const stored = readStored("pi-md:mode");
     return stored === "source" || stored === "split" ? stored : "preview";
   });
-  const [sidebarOpen, setSidebarOpen] = useState(() => readStored("pi-md:sidebar") !== "0");
+  // The narrow drawer is temporary; it must not overwrite the pinned desktop layout.
+  const [pinned, setPinned] = useState(() => readStored("pi-md:sidebar") !== "0");
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 720px)").matches);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const sidebarOpen = narrow ? drawerOpen : pinned;
+  const setSidebarOpen = narrow ? setDrawerOpen : setPinned;
+  const sidebar = useRef<HTMLElement>(null);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [openMenuOpen, setOpenMenuOpen] = useState(false);
   const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
   const reveal = (window as Window & { __PI_MD_REVEAL__?: (root: string, path: string) => Promise<boolean> }).__PI_MD_REVEAL__;
   const viewerRef = useRef<HTMLDivElement>(null);
   const [watching, setWatching] = useState(false);
 
   useEffect(() => { writeStored("pi-md:mode", mode); }, [mode]);
-  useEffect(() => { writeStored("pi-md:sidebar", sidebarOpen ? "1" : "0"); }, [sidebarOpen]);
+  useEffect(() => { writeStored("pi-md:sidebar", pinned ? "1" : "0"); }, [pinned]);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 720px)");
+    const resize = () => { setNarrow(media.matches); setDrawerOpen(false); };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  const wasDrawerOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (drawerOpen && !sidebar.current?.contains(document.activeElement)) {
+      sidebar.current?.querySelector<HTMLButtonElement>(".md-panel-tabs [aria-pressed=true]:enabled")?.focus();
+    } else if (wasDrawerOpen.current && !drawerOpen) {
+      sidebarToggle.current?.focus({ preventScroll: true });
+    }
+    wasDrawerOpen.current = drawerOpen;
+  }, [drawerOpen]);
 
   const applyInfo = useCallback((next: RootInfo | null) => {
     infoRef.current = next;
@@ -204,6 +227,7 @@ export function App() {
       treeRequest.current++;
       setRecovery(null);
       setMenuNotice(null);
+      setFilter("");
       setPanel("files");
       setDeleteTarget(null);
       setCtxMenu(null);
@@ -570,6 +594,7 @@ export function App() {
         await loadTree();
       } else {
         expandDir(createdRel.slice(0, Math.max(0, createdRel.lastIndexOf("/"))));
+        setDrawerOpen(false);
         openRelative(createdRel);
         focusNewNote.current = pathKey(joinFilePath(root, createdRel));
         setTemporaryMode("split");
@@ -748,10 +773,13 @@ export function App() {
     if (!event || typeof event !== "object") return;
     if (event.type === "openFiles") {
       const paths = Array.isArray(event.paths) ? event.paths : [];
+      if (paths.length) { setDrawerOpen(false); setFilter(""); }
       for (const path of paths) {
         if (typeof path === "string" && path) openAbs(normalizeFilePathSlashes(path));
       }
     } else if (event.type === "openFolder") {
+      setFilter("");
+      setPanel("files");
       void refreshFolder();
     }
   };
@@ -854,7 +882,7 @@ export function App() {
     }
     window.addEventListener("keydown", navigate);
     return () => window.removeEventListener("keydown", navigate);
-  }, [reading, folderOpen, settingsOpen, deleteTarget, recovery, treeEdit]);
+  }, [reading, folderOpen, settingsOpen, deleteTarget, recovery, treeEdit, setSidebarOpen]);
 
   const readOnlyHint = label(locale, readOnlyMessage(file));
   const watchable = typeof EventSource !== "undefined" && !!file && !!relativeToRoot(file.abs, rootDir);
@@ -889,6 +917,7 @@ export function App() {
       if (rel && tab.conflict?.disk !== null) treeOpenFiles[rel] = tabStatus(tab);
     }
   }
+  const filterQuery = filter.trim().toLowerCase();
   const openFileItems: OpenFileItem[] = tabs
     .filter((tab) => tab.conflict?.disk === null || !(folderOpen && relativeToRoot(tab.abs, rootDir)))
     .map((tab) => ({
@@ -896,7 +925,8 @@ export function App() {
       name: tab.file?.name ?? getFileName(tab.abs),
       abs: tab.abs,
       ...tabStatus(tab),
-    }));
+    }))
+    .filter(item => item.name.toLowerCase().includes(filterQuery));
   const closeTreeFile = (rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel)));
   const saveTreeFile = (rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel)));
 
@@ -1031,11 +1061,26 @@ export function App() {
     return rootName ? `${rootName} / ${parent}` : parent;
   })();
 
+  function browseFiles() {
+    setPanel("files");
+    setSidebarOpen(true);
+    requestAnimationFrame(() => filterInput.current?.focus());
+  }
+
   return (
     <div className="md-app">
-      <aside className={`md-sidebar${sidebarOpen ? "" : " is-hidden"}`}>
+      {drawerOpen && <div className="md-drawer-shade" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
+      <aside id="md-sidebar" ref={sidebar} aria-label={label(locale, "md.files")}
+        className={`md-sidebar${sidebarOpen ? "" : " is-hidden"}${drawerOpen ? " is-drawer" : ""}`}
+        onKeyDown={event => {
+          if (event.key === "Escape" && drawerOpen && !event.defaultPrevented && !event.nativeEvent.isComposing && !ctxMenu) {
+            event.preventDefault();
+            setDrawerOpen(false);
+          }
+        }}>
         <div className="md-sidebar-header">
           <div className="md-sidebar-brand">
+            <span className="md-notebook"><WorkspaceIcon name="notebook" /></span>
             <span className="md-brand">Pi Web MarkDown</span>
           </div>
           <button
@@ -1063,10 +1108,10 @@ export function App() {
               <path d="M21 3v6h-6" />
             </svg>
           </button>
-          <button
+          {drawerOpen && <button
             type="button"
             className="md-icon-btn"
-            onClick={() => setSidebarOpen(false)}
+            onClick={() => setDrawerOpen(false)}
             title={label(locale, "md.hidePanel")}
             aria-label={label(locale, "md.hidePanel")}
           >
@@ -1074,7 +1119,7 @@ export function App() {
               <rect x="3" y="3" width="18" height="18" rx="2" />
               <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
-          </button>
+          </button>}
         </div>
         <nav className="md-panel-tabs">
           {(["files", "search", "outline"] as const).map(item => {
@@ -1082,26 +1127,42 @@ export function App() {
             return <button key={item} type="button" aria-pressed={item === panel}
               title={item === "search" ? `${title} (Ctrl+Shift+F)` : title}
               disabled={item === "search" ? !folderOpen : item === "outline" && file?.kind !== "markdown"}
-              onClick={() => setPanel(item)}>{item === "search" ? label(locale, "md.fullText") : title}</button>;
+              onClick={() => setPanel(item)}>
+              <WorkspaceIcon name={item} />
+              <span>{item === "search" ? label(locale, "md.fullText") : title}</span>
+            </button>;
           })}
         </nav>
         {panel === "search" && folderOpen ? (
-          <SearchPanel root={rootDir} locale={locale} revision={revision} onClose={() => setPanel("files")}
+          <SearchPanel root={rootDir} locale={locale} revision={revision} onClose={browseFiles}
             onSelect={(path, line, query) => {
-              if (rootDirRef.current === rootDir) reading.jump(joinFilePath(rootDir, path), line, query);
+              if (rootDirRef.current !== rootDir) return;
+              setDrawerOpen(false);
+              reading.jump(joinFilePath(rootDir, path), line, query);
             }} />
         ) : panel === "outline" ? (
-          <Outline locale={locale} headings={reading.getHeadings()} onClose={() => setPanel("files")}
-            onSelect={line => reading.jump(activeTab?.abs ?? "", line)} />
+          <Outline locale={locale} headings={reading.getHeadings()} onClose={browseFiles}
+            onSelect={line => { setDrawerOpen(false); reading.jump(activeTab?.abs ?? "", line); }} />
         ) : <>
-        <div className="md-search">
+        <div className="md-search md-file-filter">
+          <WorkspaceIcon name="filter" />
           <input
+            ref={filterInput}
             type="search"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            onClick={() => { if (isDesktop) setOpenMenuOpen(true); }}
-            onBlur={() => window.setTimeout(() => setOpenMenuOpen(false), 120)}
-            onKeyDown={(event) => { if (event.key === "Escape") setOpenMenuOpen(false); }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Escape" && filter) {
+                event.preventDefault();
+                setFilter("");
+              } else if (event.key === "ArrowDown" || (event.key === "Enter" && filter.trim())) {
+                const first = sidebar.current?.querySelector<HTMLButtonElement>(".md-file-link");
+                if (!first) return;
+                event.preventDefault();
+                if (event.key === "Enter") first.click(); else first.focus();
+              }
+            }}
             placeholder={label(locale, "md.searchPlaceholder")}
             aria-label={label(locale, "md.searchPlaceholder")}
             spellCheck={false}
@@ -1109,35 +1170,20 @@ export function App() {
             autoCorrect="off"
             autoCapitalize="off"
           />
-          {isDesktop && openMenuOpen && filter === "" && (
-            <div className="md-open-menu" role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => { setOpenMenuOpen(false); window.location.href = "pi-md://pick-file"; }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <path d="M14 2v6h6" />
-                </svg>
-                <span>{label(locale, "md.openFile")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => { setOpenMenuOpen(false); window.location.href = "pi-md://pick-folder"; }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                </svg>
-                <span>{label(locale, "md.openFolder")}</span>
-              </button>
-            </div>
-          )}
+          {isDesktop && <OpenActions compact locale={locale} />}
         </div>
-        <div className="md-tree-scroll">
+        <div className="md-tree-scroll" onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          if (!(event.target instanceof HTMLButtonElement) || !event.target.matches(".md-tree-link")) return;
+          const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(".md-tree-link"));
+          const index = rows.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1);
+          event.preventDefault();
+          if (index < 0) filterInput.current?.focus(); else rows[index]?.focus();
+        }}>
+          {!folderOpen && filterQuery && !openFileItems.length && (
+            <p className="md-tree-note" role="status">{label(locale, "md.noMatches")}</p>
+          )}
           {openFileItems.length > 0 && (
             <section className="md-side-section md-open-section">
               <div className="md-side-section-head">
@@ -1147,7 +1193,7 @@ export function App() {
               <OpenFiles
                 files={openFileItems}
                 activeKey={activeKey}
-                onActivate={activateTab}
+                onActivate={key => { setDrawerOpen(false); activateTab(key); }}
                 onClose={closeTab}
                 onSave={(key) => void saveTab(key)}
                 locale={locale}
@@ -1164,13 +1210,20 @@ export function App() {
             >
               <div className="md-side-section-head">
                 <span className="md-side-section-title">{label(locale, "md.folderSection")}</span>
+                {(["menuNewFile", "menuNewFolder"] as const).map(action => {
+                  const title = label(locale, `md.${action}`);
+                  return <button key={action} type="button" className="md-icon-btn" title={title} aria-label={title}
+                    disabled={!rootDir} onClick={() => startCreate(action === "menuNewFile" ? "create-file" : "create-dir", "")}>
+                    <WorkspaceIcon name={action} />
+                  </button>;
+                })}
               </div>
               <FilePanel
                 entries={tree}
                 expanded={expanded}
                 onToggle={toggleFolder}
                 activePath={activeRelPath || null}
-                onOpen={openRelative}
+                onOpen={path => { setDrawerOpen(false); openRelative(path); }}
                 rootName={info?.name ?? ""}
                 openFiles={treeOpenFiles}
                 onClose={closeTreeFile}
@@ -1192,15 +1245,14 @@ export function App() {
         </>}
       </aside>
 
-      <main className="md-main">
+      <main className="md-main" inert={drawerOpen}>
         <header className="md-topbar">
-          <button
+          <button ref={sidebarToggle} aria-controls="md-sidebar" aria-expanded={sidebarOpen}
             type="button"
             className="md-icon-btn"
             onClick={() => setSidebarOpen((value) => !value)}
             title={sidebarOpen ? label(locale, "md.hidePanel") : label(locale, "md.showPanel")}
             aria-label={sidebarOpen ? label(locale, "md.hidePanel") : label(locale, "md.showPanel")}
-            aria-pressed={sidebarOpen}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -1229,7 +1281,7 @@ export function App() {
                   <span>{label(locale, "md.readOnly")}</span>
                 </span>}
                 {activeTab && tabIsDirty(activeTab) && (
-                  <span className="md-dirty-dot" title={label(locale, "md.unsaved")} aria-label={label(locale, "md.unsaved")} />
+                  <span className="md-dirty-dot" role="img" title={label(locale, "md.unsaved")} aria-label={label(locale, "md.unsaved")} />
                 )}
                 {dirPart && <span className="md-topbar-dir" title={dirPart}>{dirPart}</span>}
               </>
@@ -1300,11 +1352,12 @@ export function App() {
             ) : (
               <div className="md-message">{t("i18n.loading")}</div>
             )
+          ) : treeLoading ? (
+            <div className="md-message" role="status">{t("i18n.loading")}</div>
           ) : (
-            <div className="md-empty">
-              <span>{label(locale, "md.pickFile")}</span>
-              <span className="md-empty-hint">{label(locale, "md.pickFileHint")}</span>
-            </div>
+            <EmptyWorkspace locale={locale} desktop={isDesktop}
+              onCreate={folderOpen && rootDir ? () => startCreate("create-file", "") : undefined}
+              onBrowse={folderOpen && (tree.length || treeError) ? browseFiles : undefined} />
           )}
         </div>
       </main>

@@ -17,6 +17,8 @@ const vite = await createServer({
 after(() => vite.close());
 const { NoteActions } = await vite.ssrLoadModule('/src/components/NoteActions.tsx');
 const { FilePanel } = await vite.ssrLoadModule('/src/components/FilePanel.tsx');
+const { EmptyWorkspace } = await vite.ssrLoadModule('/src/components/WorkspaceActions.tsx');
+const { Outline } = await vite.ssrLoadModule('/src/components/Outline.tsx');
 const file = { name: 'A.md', abs: '/notes/A.md', content: 'A', version: 'a', editable: true, kind: 'markdown' };
 const original = { id: 'tab', root: '/notes', abs: file.abs, file, draft: null };
 const edited = editTab(original, 'B');
@@ -35,7 +37,7 @@ const saveButton = html => html.match(/<button [^>]*class="md-save-button[^>]*>/
 test('toolbar: all three modes stay available, save is discoverable without opening the sidebar', () => {
   for (const [mode, title] of [['preview', '预览'], ['source', '源码'], ['split', '分栏']]) {
     const html = render(edited, mode);
-    assert.match(html, new RegExp(`aria-pressed="true"[^>]*>${title}</button>`));
+    assert.match(html, new RegExp(`aria-label="${title}" aria-pressed="true"[^>]*><svg [^>]*aria-hidden="true".*?<span>${title}</span></button>`));
     assert.equal(html.match(/class="file-viewer-mode-button"/g).length, 3);
     assert.match(saveButton(html), /aria-label="保存"/);
     assert.doesNotMatch(saveButton(html), /disabled/);
@@ -105,4 +107,25 @@ test('file menu: direct actions on folder and file rows, native absolute paths a
   }));
   assert.equal(html.match(/aria-haspopup="menu"/g).length, 2);
   assert.match(html, /更多操作: FOC, rev.2.md/);
+  assert.doesNotMatch(html, /role="button"/);
+  assert.match(html, /class="md-tree-link md-file-link"[^>]*>.*?FOC, rev.2.md<\/span><\/button><button [^>]*class="md-row-menu"/);
+});
+
+test('empty workspace only offers available actions, with localized labels even when icons stand alone', () => {
+  for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru']) {
+    const browser = renderToStaticMarkup(createElement(EmptyWorkspace, { locale, desktop: false, onCreate() {}, onBrowse() {} }));
+    const desktop = renderToStaticMarkup(createElement(EmptyWorkspace, { locale, desktop: true }));
+    for (const key of ['md.menuNewFile', 'md.browseFiles']) {
+      assert.notEqual(label(locale, key), key);
+      assert.ok(browser.includes(label(locale, key)));
+      assert.ok(!desktop.includes(label(locale, key)));
+    }
+    for (const key of ['md.openFile', 'md.openFolder']) {
+      assert.ok(desktop.includes(`aria-label="${label(locale, key)}"`));
+      assert.ok(!browser.includes(label(locale, key)));
+    }
+    const outline = renderToStaticMarkup(createElement(Outline, { locale, headings: [] }));
+    assert.notEqual(label(locale, 'md.noHeadings'), 'md.noHeadings');
+    assert.ok(outline.includes(label(locale, 'md.noHeadings')));
+  }
 });

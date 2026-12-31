@@ -1,3 +1,4 @@
+.md-outline { scroll-padding-top: calc(var(--md-control) + 8px); }
 .md-outline .md-side-section-head {
   position: sticky;
   top: -4px;
@@ -21,7 +22,6 @@
 .md-quick-panel .md-outline {
   max-height: min(60vh, 480px);
   overscroll-behavior: contain;
-  scroll-padding-top: 36px;
 }
 
 .md-outline-item {

@@ -30,8 +30,8 @@ function Chevron({ open }: { open: boolean }) {
     <svg
       width="10"
       height="10" viewBox="0 0 10 10" fill="none"
-      stroke="var(--text-dim)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
-      style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform 0.1s" }}
+      className="md-chevron" stroke="var(--text-muted)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
+      style={{ transform: open ? "rotate(90deg)" : "none" }}
       aria-hidden="true"
     >
       <polyline points="3 2 7 5 3 8" />
@@ -64,9 +64,8 @@ function RowMenu({ node, locale, open }: {
   const title = label(locale, "md.moreActions");
   return (
     <button type="button" className="md-row-menu" title={title} aria-label={`${title}: ${node.name}`}
-      aria-haspopup="menu" onKeyDown={event => event.stopPropagation()}
+      aria-haspopup="menu"
       onClick={event => {
-        event.stopPropagation();
         const { right, bottom } = event.currentTarget.getBoundingClientRect();
         open({ type: node.type, path: node.path, name: node.name }, right, bottom);
       }}>
@@ -95,33 +94,26 @@ function TreeRows({
   return (
     <>
       {nodes.map((node) => {
-        const pad = 8 + depth * 14;
+        const pad = `calc(8px + ${Math.min(depth, 6)} * var(--md-indent))`;
         if (node.type === "dir") {
           const open = expanded.has(node.path);
           return (
             <Fragment key={node.path}>
               <div
                 className="md-tree-row"
-                role="button"
-                tabIndex={0}
-                aria-expanded={open}
                 title={node.path}
-                style={{ paddingLeft: pad }}
-                onClick={() => onToggle(node.path)}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
                   onRowContextMenu({ type: "dir", path: node.path, name: node.name }, event.clientX, event.clientY);
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onToggle(node.path); }
-                }}
               >
-                <Chevron open={open} />
-                <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
-                  <FolderIcon size={14} open={open} />
-                </span>
-                <span className="md-tree-name is-dir">{node.name}</span>
+                <button type="button" className="md-tree-link" style={{ paddingLeft: pad }} aria-expanded={open}
+                  onClick={() => onToggle(node.path)}>
+                  <Chevron open={open} />
+                  <FolderIcon size={16} open={open} />
+                  <span className="md-tree-name is-dir">{node.name}</span>
+                </button>
                 <RowMenu node={node} locale={locale} open={onRowContextMenu} />
               </div>
               {open && node.children && node.children.length > 0 && (
@@ -148,26 +140,18 @@ function TreeRows({
           <div
             key={node.path}
             className={`md-tree-row${active ? " is-active" : ""}`}
-            role="button"
-            tabIndex={0}
-            aria-current={active ? "true" : undefined}
             title={node.path}
-            style={{ paddingLeft: pad }}
-            onClick={() => onOpen(node.path)}
             onContextMenu={(event) => {
               event.preventDefault();
               event.stopPropagation();
               onRowContextMenu({ type: "file", path: node.path, name: node.name }, event.clientX, event.clientY);
             }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(node.path); }
-            }}
           >
-            <span style={{ width: 10, flexShrink: 0 }} />
-            <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.85 }}>
-              {getFileIcon(node.name, 14)}
-            </span>
-            <span className="md-tree-name">{node.name}</span>
+            <button type="button" className="md-tree-link md-file-link" aria-current={active ? "true" : undefined}
+              style={{ paddingLeft: `calc(${pad} + 16px)` }} onClick={() => onOpen(node.path)}>
+              {getFileIcon(node.name, 16)}
+              <span className="md-tree-name">{node.name}</span>
+            </button>
             <RowMenu node={node} locale={locale} open={onRowContextMenu} />
             {opened && (
               <TabActions
@@ -211,7 +195,7 @@ export function FilePanel({
   if (error) body = <div className="md-tree-note" role="alert">{error}</div>;
   else if (loading && entries.length === 0) body = <div className="md-tree-note">{labels.loading}</div>;
   else if (!rootOpen) body = null;
-  else if (query && filtered.length === 0) body = <div className="md-tree-note">{label(locale, "md.noMatches")}</div>;
+  else if (query && filtered.length === 0) body = <div className="md-tree-note" role="status">{labels.noMatches}</div>;
   else if (entries.length === 0 && !query) body = <div className="md-tree-note">{labels.emptyFolder}</div>;
   else {
     body = (
@@ -235,28 +219,19 @@ export function FilePanel({
     <>
       <div
         className="md-tree-row md-tree-root"
-        role="button"
-        tabIndex={0}
-        aria-expanded={rootOpen}
-        style={{ paddingLeft: 8 }}
-        onClick={() => { if (!query) setRootCollapsed((value) => !value); }}
+        title={rootName}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
           onRowContextMenu({ type: "root", blank: false }, event.clientX, event.clientY);
         }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            if (!query) setRootCollapsed((value) => !value);
-          }
-        }}
       >
-        <Chevron open={rootOpen} />
-        <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
-          <FolderIcon size={14} open={rootOpen} />
-        </span>
-        <span className="md-tree-name is-dir">{rootName}</span>
+        <button type="button" className="md-tree-link" aria-expanded={rootOpen}
+          onClick={() => { if (!query) setRootCollapsed((value) => !value); }}>
+          <Chevron open={rootOpen} />
+          <FolderIcon size={16} open={rootOpen} />
+          <span className="md-tree-name is-dir">{rootName}</span>
+        </button>
       </div>
       {body}
     </>

@@ -14,7 +14,7 @@ export function Outline({ locale, headings, onSelect, onClose }: OutlineProps) {
   const close = label(locale, "md.close");
   return (
     <nav className="md-tree-scroll md-outline" aria-label={title} onKeyDown={event => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") { event.preventDefault(); onClose(); }
     }}>
       <div className="md-side-section-head">
         <span className="md-side-section-title">{title}</span>
@@ -24,6 +24,7 @@ export function Outline({ locale, headings, onSelect, onClose }: OutlineProps) {
           </svg>
         </button>
       </div>
+      {!headings.length && <p className="md-tree-note">{label(locale, "md.noHeadings")}</p>}
       {headings.map(({ line, depth, text }) => (
         <button key={line} type="button" className="md-tree-row md-outline-item" title={text}
           style={{ paddingInlineStart: 8 + (depth - 1) * 12 }} onClick={() => onSelect(line)}>

@@ -5,6 +5,7 @@ import { label } from "@/lib/ui-labels";
 import type { ViewMode } from "@/types";
 import type { Heading } from "@/lib/reading";
 import { Outline } from "./Outline";
+import { WorkspaceIcon } from "./WorkspaceActions";
 
 interface QuickOutlineProps {
   locale: string;
@@ -112,13 +113,15 @@ export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap
         </button>
       )}
       <div className="file-viewer-mode-switch" role="group" aria-label={label(locale, "md.viewMode")} title={hint}>
-        {(["preview", "source", "split"] as const).map(item => (
-          <button key={item} type="button" className="file-viewer-mode-button" disabled={!editable}
-            aria-pressed={editable && mode === item} onClick={() => onMode(item)}
-            title={hint ?? (item === "preview" ? undefined : label(locale, item === "split" ? "md.splitModeHint" : "md.sourceModeHint"))}>
-            {item === "preview" ? previewLabel : label(locale, item === "source" ? "md.sourceMode" : "md.splitMode")}
-          </button>
-        ))}
+        {(["preview", "source", "split"] as const).map(item => {
+          const name = item === "preview" ? previewLabel : label(locale, item === "source" ? "md.sourceMode" : "md.splitMode");
+          const detail = item === "preview" ? "" : label(locale, item === "split" ? "md.splitModeHint" : "md.sourceModeHint");
+          return <button key={item} type="button" className="file-viewer-mode-button" disabled={!editable}
+            aria-label={name} aria-pressed={editable && mode === item} onClick={() => onMode(item)}
+            title={hint ?? (detail ? `${name} · ${detail}` : name)}>
+            <WorkspaceIcon name={item} /><span>{name}</span>
+          </button>;
+        })}
       </div>
       {editable && (mode !== "preview" || tab.draft !== null || saving || saved) && (
         <span title={saveTitle} className="md-save-slot">
