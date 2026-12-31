@@ -3,6 +3,7 @@
 
 const LABELS: Record<string, Record<string, string>> = {
   "md.files": { "zh-CN": "文件", "zh-TW": "檔案", en: "Files", ko: "파일", ru: "Файлы" },
+  "md.explorer": { "zh-CN": "Explorer", "zh-TW": "Explorer", en: "Explorer", ko: "Explorer", ru: "Explorer" },
   "md.fullText": { "zh-CN": "全文搜索", "zh-TW": "全文搜尋", en: "Full-text search", ko: "전체 검색", ru: "Поиск по тексту" },
   "md.fullTextShort": { "zh-CN": "全文", "zh-TW": "全文", en: "Text", ko: "전체", ru: "Текст" },
   "md.searchFiles": { "zh-CN": "搜索文件", "zh-TW": "搜尋檔案", en: "Search files", ko: "파일 검색", ru: "Поиск файлов" },
@@ -23,6 +24,7 @@ const LABELS: Record<string, Record<string, string>> = {
   "md.refreshFiles": { "zh-CN": "刷新文件列表", "zh-TW": "重新整理檔案清單", en: "Refresh files", ko: "파일 목록 새로 고침", ru: "Обновить список файлов" },
   "md.hidePanel": { "zh-CN": "隐藏文件面板", "zh-TW": "隱藏檔案面板", en: "Hide file panel", ko: "파일 패널 숨기기", ru: "Скрыть панель файлов" },
   "md.showPanel": { "zh-CN": "显示文件面板", "zh-TW": "顯示檔案面板", en: "Show file panel", ko: "파일 패널 표시", ru: "Показать панель файлов" },
+  "md.resizeHint": { "zh-CN": "拖动调整宽度，双击恢复默认", "zh-TW": "拖曳調整寬度，雙擊還原預設", en: "Drag to resize, double-click to reset", ko: "끌어서 너비 조절, 두 번 클릭하면 기본값", ru: "Потяните, чтобы изменить ширину; двойной щелчок — сброс" },
   "md.bodyFontSize": { "zh-CN": "正文字体大小", "zh-TW": "正文字體大小", en: "Body font size", ko: "본문 글꼴 크기", ru: "Размер шрифта текста" },
   "md.resetBodyFontSize": { "zh-CN": "重置正文字体大小", "zh-TW": "重設正文字體大小", en: "Reset body font size", ko: "본문 글꼴 크기 초기화", ru: "Сбросить размер шрифта" },
   "md.contentWidth": { "zh-CN": "内容宽度", "zh-TW": "內容寬度", en: "Content width", ko: "콘텐츠 너비", ru: "Ширина содержимого" },
@@ -73,6 +75,7 @@ const LABELS: Record<string, Record<string, string>> = {
   "md.readOnly": { "zh-CN": "只读", "zh-TW": "唯讀", en: "Read-only", ko: "읽기 전용", ru: "Только чтение" },
   "md.readOnlyAccess": { "zh-CN": "文件只读、被占用或没有写入权限", "zh-TW": "檔案唯讀、使用中或沒有寫入權限", en: "File is read-only, locked or not writable", ko: "읽기 전용이거나 잠겨 있거나 쓰기 권한이 없습니다", ru: "Файл только для чтения, заблокирован или нет прав на запись" },
   "md.readOnlySize": { "zh-CN": "文件超过 4 MiB 编辑上限", "zh-TW": "檔案超過 4 MiB 編輯上限", en: "File exceeds the 4 MiB editing limit", ko: "파일이 편집 한도인 4 MiB를 초과합니다", ru: "Размер файла превышает лимит редактирования 4 МиБ" },
+  "md.readOnlyEditor": { "zh-CN": "笔记超过 256 KB，仅提供只读预览", "zh-TW": "筆記超過 256 KB，僅提供唯讀預覽", en: "Notes over 256 KB open as a read-only preview", ko: "256 KB를 넘는 노트는 읽기 전용 미리보기로 열립니다", ru: "Заметки больше 256 КБ открываются только для чтения" },
   "md.readOnlyEncoding": { "zh-CN": "文件不是有效的 UTF-8 文本", "zh-TW": "檔案不是有效的 UTF-8 文字", en: "File is not valid UTF-8 text", ko: "올바른 UTF-8 텍스트가 아닙니다", ru: "Файл не является корректным текстом UTF-8" },
   "md.readOnlyEndings": { "zh-CN": "文件混用换行符或含单独的 CR，请先统一为 LF 或 CRLF", "zh-TW": "檔案混用換行符號或含獨立 CR，請先統一為 LF 或 CRLF", en: "Mixed or CR-only line endings. Convert to LF or CRLF first.", ko: "줄 끝이 혼합되어 있거나 CR만 사용합니다. LF 또는 CRLF로 통일하세요.", ru: "Смешанные окончания строк или одиночный CR. Приведите их к LF или CRLF." },
   "md.readOnlyBinary": { "zh-CN": "不能编辑二进制文件", "zh-TW": "無法編輯二進位檔案", en: "Binary files cannot be edited", ko: "바이너리 파일은 편집할 수 없습니다", ru: "Двоичные файлы нельзя редактировать" },

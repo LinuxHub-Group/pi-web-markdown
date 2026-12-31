@@ -1,9 +1,14 @@
 import type { FilePayload, ViewMode } from "../types";
 
+// A plain textarea cannot stay responsive on very large notes, so above this
+// many characters a note opens as a read-only preview even if the file is
+// writable. One constant to change if the editor ever virtualizes.
+export const NOTE_EDIT_LIMIT = 256 * 1024;
+
 /** A Markdown renderer is not a write grant. Fail closed for old servers too. */
 export function editableNote(file: FilePayload | null | undefined): boolean {
   return file?.editable === true && file.kind === "markdown" && /[^/\\]\.md$/i.test(file.abs)
-    && typeof file.content === "string" && !!file.version;
+    && typeof file.content === "string" && !!file.version && file.content.length <= NOTE_EDIT_LIMIT;
 }
 
 export function documentMode(file: FilePayload | null, preferred: ViewMode): ViewMode {
@@ -14,6 +19,22 @@ export function documentMode(file: FilePayload | null, preferred: ViewMode): Vie
 /** The initial choice follows the file, not the highlighter's fallback language. */
 export function wrapsByDefault(file: FilePayload | null): boolean {
   return file?.kind === "markdown" || /\.(?:txt|rst|adoc)$/i.test(file?.name ?? "");
+}
+
+// Chromium runs one bidi pass over the whole textarea for `dir="auto"`; on a
+// multi-megabyte note that pass never finishes. Above this size choose the
+// direction from the first strong character instead.
+export const AUTO_DIRECTION_LIMIT = 64 * 1024;
+
+export function textDirection(text: string): "ltr" | "rtl" {
+  const end = Math.min(text.length, 4096);
+  for (let i = 0; i < end; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x590 && code <= 0x8ff || code >= 0xf9d && code <= 0xfdff || code >= 0xfe70 && code <= 0xfeff) return "rtl";
+    if (code >= 0x41 && code <= 0x5a || code >= 0x61 && code <= 0x7a
+      || code >= 0xc0 && code <= 0x2b8 || code >= 0x2e80 && code <= 0x9fff || code >= 0xac00 && code <= 0xd7af) return "ltr";
+  }
+  return "ltr";
 }
 
 // An extremely wide line can exceed the browser's layout width. Force soft
@@ -30,6 +51,9 @@ export function needsSafeWrap(text: string): boolean {
 }
 
 export function readOnlyMessage(file: FilePayload | null): string {
+  if (file?.editable === true && typeof file.content === "string" && file.content.length > NOTE_EDIT_LIMIT) {
+    return "md.readOnlyEditor";
+  }
   switch (file?.readOnlyReason) {
     case "access": return "md.readOnlyAccess";
     case "size": return "md.readOnlySize";

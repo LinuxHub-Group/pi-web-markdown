@@ -94,9 +94,11 @@ function TreeRows({
   locale: string;
   onRowContextMenu: (target: TreeMenuTarget, x: number, y: number) => void;
 }) {
+  // Loose files sit above folders at every level, both at the same depth.
+  const ordered = [...nodes.filter(node => node.type === "file"), ...nodes.filter(node => node.type === "dir")];
   return (
     <>
-      {nodes.map((node) => {
+      {ordered.map((node) => {
         const pad = `calc(8px + ${Math.min(depth, 6)} * var(--md-indent))`;
         if (node.type === "dir") {
           const open = expanded.has(node.path);

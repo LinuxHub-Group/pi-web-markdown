@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { absoluteClipboardPath } from '../src/lib/file-paths.ts';
-import { documentMode, readOnlyMessage, wrapsByDefault } from '../src/lib/notes.ts';
+import { documentMode, editableNote, NOTE_EDIT_LIMIT, readOnlyMessage, wrapsByDefault } from '../src/lib/notes.ts';
 import { canSaveTab, editTab, observeFile, savedTab, snapshot } from '../src/lib/documents.ts';
 import { label } from '../src/lib/ui-labels.ts';
 
@@ -86,6 +86,16 @@ test('toolbar: read-only reasons are localized; code can wrap but cannot change 
   assert.doesNotMatch(render({ ...code, file: { ...code.file, content: 'x'.repeat(512 * 1024 + 1) } }), /md-wrap-toggle/);
 });
 
+test('toolbar: a note over the editor limit shows the size reason and locks all three modes', () => {
+  const big = { ...file, content: 'x'.repeat(NOTE_EDIT_LIMIT + 1) };
+  assert.equal(editableNote(big), false);
+  const key = readOnlyMessage(big);
+  const html = render({ ...original, file: big }, 'split');
+  assert.ok(html.includes(label('zh-CN', key)));
+  assert.equal(html.match(/class="file-viewer-mode-button" disabled/g).length, 3);
+  assert.equal(saveButton(html), undefined);
+});
+
 test('wrap defaults follow file names; manual choices survive a refresh and never enter a draft', () => {
   for (const name of ['A.txt', 'A.TXT', 'A.rst', 'A.adoc']) assert.equal(wrapsByDefault({ kind: 'text', name }), true);
   for (const name of ['A.h', 'A.log', 'A.py', 'A.json', 'A']) assert.equal(wrapsByDefault({ kind: 'text', name }), false);
@@ -105,11 +115,11 @@ test('desktop sidebar starts with one Files toolbar, without an outline or perma
     const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(App)));
     const sidebar = html.split('</aside>')[0];
     const header = sidebar.split('class="md-sidebar-header">')[1].split('</div>')[0];
-    assert.match(header, /class="md-files-title">Files<\/span>/);
+    assert.match(header, /class="md-files-title">Explorer<\/span>/);
     assert.deepEqual(Array.from(header.matchAll(/aria-label="([^"]+)"/g), match => match[1]),
       ['Search files', 'Open file', 'Open folder', 'Refresh files', 'Settings']);
     assert.doesNotMatch(sidebar, /Outline|type="search"|md-panel-tabs/);
-    assert.match(sidebar, /class="md-side-section-title">Folder<\/span><\/div>/);
+    assert.doesNotMatch(sidebar, /md-folder-section[\s\S]*md-side-section-title/);
   } finally {
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;

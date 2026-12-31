@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { lineBreaks } from "@/lib/preview-sections";
 import { useReading } from "@/hooks/useReading";
 import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
@@ -29,6 +29,27 @@ function readStored(key: string): string | null {
 
 function writeStored(key: string, value: string): void {
   try { window.localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 560;
+// Leave the reading pane at least this wide when the window is small.
+const SIDEBAR_RESERVED = 360;
+
+function clampSidebarWidth(value: number): number {
+  const max = Math.max(320, Math.min(SIDEBAR_MAX, window.innerWidth - SIDEBAR_RESERVED));
+  return Math.round(Math.min(Math.max(value, SIDEBAR_MIN), max));
+}
+
+function defaultSidebarWidth(): number {
+  return Math.round(Math.min(320, Math.max(276, window.innerWidth * 0.22)));
+}
+
+function loadSidebarWidth(): number | null {
+  const raw = readStored("pi-md:sidebar-width");
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? clampSidebarWidth(value) : null;
 }
 
 function loadExpanded(): Set<string> {
@@ -193,6 +214,7 @@ export function App() {
   const sidebarOpen = narrow ? drawerOpen : pinned;
   const setSidebarOpen = narrow ? setDrawerOpen : setPinned;
   const sidebar = useRef<HTMLElement>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number | null>(() => loadSidebarWidth());
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
@@ -204,6 +226,12 @@ export function App() {
 
   useEffect(() => { writeStored("pi-md:mode", mode); }, [mode]);
   useEffect(() => { writeStored("pi-md:sidebar", pinned ? "1" : "0"); }, [pinned]);
+  useEffect(() => {
+    if (sidebarWidth == null) return;
+    const onResize = () => setSidebarWidth((current) => current == null ? current : clampSidebarWidth(current));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [sidebarWidth != null]);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 720px)");
     const resize = () => { setNarrow(media.matches); setDrawerOpen(false); };
@@ -1061,6 +1089,36 @@ export function App() {
     return rootName ? `${rootName} / ${parent}` : parent;
   })();
 
+  const resizeSidebar = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    const startX = event.clientX;
+    const startWidth = sidebar.current?.getBoundingClientRect().width ?? sidebarWidth ?? defaultSidebarWidth();
+    let next = startWidth;
+    handle.setPointerCapture(event.pointerId);
+    document.documentElement.classList.add("is-resizing-sidebar");
+    const move = (moveEvent: PointerEvent) => {
+      next = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+      setSidebarWidth(next);
+    };
+    const done = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", done);
+      handle.removeEventListener("pointercancel", done);
+      document.documentElement.classList.remove("is-resizing-sidebar");
+      writeStored("pi-md:sidebar-width", String(next));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", done);
+    handle.addEventListener("pointercancel", done);
+  }, [sidebarWidth]);
+
+  function resetSidebarWidth() {
+    setSidebarWidth(null);
+    try { window.localStorage.removeItem("pi-md:sidebar-width"); } catch { /* storage unavailable */ }
+  }
+
   function browseFiles() {
     setPanel("filter");
     setSidebarOpen(true);
@@ -1074,7 +1132,7 @@ export function App() {
   }
 
   return (
-    <div className="md-app">
+    <div className="md-app" style={sidebarWidth != null && !narrow ? ({ "--md-sidebar-width": `${sidebarWidth}px` } as CSSProperties) : undefined}>
       {drawerOpen && <div className="md-drawer-shade" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
       <aside id="md-sidebar" ref={sidebar} aria-label={label(locale, "md.files")}
         className={`md-sidebar${sidebarOpen ? "" : " is-hidden"}${drawerOpen ? " is-drawer" : ""}`}
@@ -1089,7 +1147,7 @@ export function App() {
           }
         }}>
         {panel === "files" && <div className="md-sidebar-header">
-          <span className="md-files-title">{label(locale, "md.files")}</span>
+          <span className="md-files-title">{label(locale, "md.explorer")}</span>
           <button type="button" ref={searchButton} className="md-icon-btn" onClick={browseFiles}
             title={label(locale, "md.searchFiles")} aria-label={label(locale, "md.searchFiles")}>
             <WorkspaceIcon name="search" />
@@ -1205,9 +1263,6 @@ export function App() {
                 openTreeMenu({ type: "root", blank: true }, event.clientX, event.clientY);
               }}
             >
-              <div className="md-side-section-head">
-                <span className="md-side-section-title">{label(locale, "md.folderSection")}</span>
-              </div>
               <FilePanel
                 entries={tree}
                 expanded={expanded}
@@ -1235,6 +1290,36 @@ export function App() {
         </div>
         </>}
       </aside>
+
+      {sidebarOpen && !narrow && (
+        <div
+          className="md-sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("layout.resizeSidebar")}
+          aria-valuemin={SIDEBAR_MIN}
+          aria-valuemax={clampSidebarWidth(Number.MAX_SAFE_INTEGER)}
+          aria-valuenow={Math.round(sidebarWidth ?? defaultSidebarWidth())}
+          title={`${t("layout.resizeSidebar")} · ${label(locale, "md.resizeHint")}`}
+          tabIndex={0}
+          onPointerDown={resizeSidebar}
+          onDoubleClick={resetSidebarWidth}
+          onKeyDown={(event) => {
+            const step = event.shiftKey ? 48 : 16;
+            const current = sidebarWidth ?? defaultSidebarWidth();
+            let target: number | null = null;
+            if (event.key === "ArrowLeft") target = current - step;
+            else if (event.key === "ArrowRight") target = current + step;
+            else if (event.key === "Home") target = SIDEBAR_MIN;
+            else if (event.key === "End") target = clampSidebarWidth(Number.MAX_SAFE_INTEGER);
+            if (target === null) return;
+            event.preventDefault();
+            const width = clampSidebarWidth(target);
+            setSidebarWidth(width);
+            writeStored("pi-md:sidebar-width", String(width));
+          }}
+        />
+      )}
 
       <main className="md-main" inert={drawerOpen}>
         <header className="md-topbar">

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { creationShortcut, documentMode, editableNote, noteName } from '../src/lib/notes.ts';
+import { creationShortcut, documentMode, editableNote, NOTE_EDIT_LIMIT, noteName, readOnlyMessage } from '../src/lib/notes.ts';
 import { editTab, observeFile, recoveredTab, snapshot } from '../src/lib/documents.ts';
 
 const note = { abs: '/notes/test.md', content: '', kind: 'markdown', editable: true, version: 'initial' };
@@ -36,6 +36,21 @@ test('only authorized .md payloads allow editing, regardless of the last note mo
     assert.equal(editableNote(file), false);
     assert.equal(documentMode(file, 'split'), file.kind === 'text' ? 'source' : 'preview');
     const current = tab(file);
+    assert.equal(editTab(current, 'unwanted'), current);
+    assert.equal(snapshot(current), null);
+  }
+});
+
+test('notes above the editor limit stay writable to the server but open as read-only previews', () => {
+  const atLimit = { ...note, content: 'x'.repeat(NOTE_EDIT_LIMIT) };
+  assert.equal(editableNote(atLimit), true);
+  assert.equal(documentMode(atLimit, 'split'), 'split');
+  for (const content of ['x'.repeat(NOTE_EDIT_LIMIT + 1), 'x'.repeat(3 * 1024 * 1024)]) {
+    const big = { ...note, content };
+    assert.equal(editableNote(big), false);
+    for (const preferred of ['preview', 'source', 'split']) assert.equal(documentMode(big, preferred), 'preview');
+    assert.equal(readOnlyMessage(big), 'md.readOnlyEditor');
+    const current = tab(big);
     assert.equal(editTab(current, 'unwanted'), current);
     assert.equal(snapshot(current), null);
   }

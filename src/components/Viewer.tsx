@@ -20,6 +20,7 @@ import {
   preparePreview,
 } from "@/lib/markdown";
 import { isPlantUmlLang } from "@/lib/plantuml";
+import { AUTO_DIRECTION_LIMIT, textDirection } from "@/lib/notes";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import type { FilePayload } from "@/types";
 import type { DraftAsset } from "@/lib/attachments";
@@ -147,6 +148,7 @@ function SourceEditor(props: ViewerProps) {
   // Keep the unit stable across repeated indentation until the baseline changes.
   const indent = useRef<{ version?: string; unit: string } | null>(null);
   const { ref, change, composing, plainPaste, onPaste, onDragOver, onDrop } = useEditorInput(props, markdown);
+  const dir = useMemo(() => content.length > AUTO_DIRECTION_LIMIT ? textDirection(content) : "auto", [content]);
   return (
     <div className="md-editor-wrap">
       <textarea
@@ -185,7 +187,7 @@ function SourceEditor(props: ViewerProps) {
         autoCorrect="off"
         autoComplete="off"
         wrap={wrapLines ? "soft" : "off"}
-        dir="auto"
+        dir={dir}
         aria-label={label(locale, "md.editorLabel")}
       />
     </div>
