@@ -1,4 +1,5 @@
 import type { Nodes } from "mdast";
+import type { DocumentText } from "./documents";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { markdownPreviewRemarkPlugins, preparePreview, preparePreviewSection } from "./markdown.ts";
@@ -53,8 +54,16 @@ function parseHeadings({ text, sourceLine }: ReturnType<typeof preparePreview>) 
   return headings;
 }
 
-/** Offsets use textarea's LF-normalized value. Prefer the closest occurrence after live edits. */
-export function locateSource(source: string, line: number, query = "") {
+/** LF-normalized UTF-16 offsets. A virtual document already has a line index. */
+export function locateSource(source: DocumentText, line: number, query = "") {
+  if (typeof source !== "string") {
+    const requested = Math.min(source.lines, Math.max(1, Math.trunc(line) || 1));
+    const row = source.line(requested);
+    const column = row.text.indexOf(query);
+    if (column >= 0) return { line: requested, start: row.from + column, end: row.from + column + query.length };
+    // An edited draft moved the hit. Use the same nearest-match fallback as the textarea.
+    return locateSource(source.toString(), requested, query);
+  }
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const requested = Math.min(lines.length, Math.max(1, Math.trunc(line) || 1)) - 1;
   let index = requested;

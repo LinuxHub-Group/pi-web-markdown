@@ -4,3 +4,36 @@
   overflow-wrap: normal;
   overflow-x: auto;
 }
+
+/* Let CodeMirror own the only scrollport. The viewport, not the whole
+   document, fills the same centered column as the native editor. */
+.md-virtual-editor, .md-virtual-editor .cm-editor {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  color: var(--text);
+}
+.md-virtual-editor:empty { display: none; }
+.md-virtual-editor + .md-message { width: 100%; }
+.md-virtual-editor:not(:empty) + .md-message { display: none; }
+.md-virtual-editor .cm-editor.cm-focused { outline: none; }
+.md-virtual-editor .cm-editor .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-weight: var(--font-mono-weight);
+  font-size: max(12px, calc(13px + var(--chat-font-size-offset, 0px)));
+  line-height: 1.7;
+}
+.md-virtual-editor .cm-editor .cm-content {
+  caret-color: var(--accent);
+  padding: 24px max(20px, calc((100% - var(--chat-content-max-width, 820px)) / 2)) 60px;
+}
+.md-virtual-editor .cm-editor .cm-line { padding-inline: 0; }
+.md-virtual-editor .cm-content ::selection {
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg));
+}
+.md-split-source .md-virtual-editor .cm-content { padding: 20px 16px 48px; }
+@container (max-width: 680px) {
+  .md-split-source .md-virtual-editor .cm-content { padding: 16px 10px 40px; }
+}

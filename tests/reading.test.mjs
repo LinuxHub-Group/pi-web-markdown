@@ -74,6 +74,18 @@ test('direct navigation requests only the distant anchor section and retries aft
   assert.equal(revealSection(target, () => {}), false);
 });
 
+test('virtual jumps use the line index, including the final line, and recover moved hits', async t => {
+  const { EditorState } = await import('@codemirror/state');
+  const prefix = '电机测量\n'.repeat(173529);
+  const { doc } = EditorState.create({ doc: prefix + '尾：TIM1_CCR4' });
+  const flatten = t.mock.method(doc, 'toString', assert.fail);
+  const target = { line: 173530, start: prefix.length + 2, end: doc.length };
+  assert.deepEqual(locateSource(doc, target.line, 'TIM1_CCR4'), target);
+  assert.deepEqual(locateSource(doc, 999999), { line: target.line, start: prefix.length, end: prefix.length });
+  flatten.mock.restore();
+  assert.deepEqual(locateSource(doc, target.line - 1, 'TIM1_CCR4'), target);
+});
+
 test('jump selects the closest literal hit in edited source, with textarea offsets and line fallback', () => {
   const text = 'A+B\r\n中文\r\nxx A+B!\r\nnext';
   assert.deepEqual(locateSource(text, 3, 'A+B'), { line: 3, start: 10, end: 13 });

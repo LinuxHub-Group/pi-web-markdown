@@ -595,6 +595,13 @@
   resize: none;
 }
 
+pre.md-disk-text {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .md-disk-text:focus-visible {
   outline: 2px solid var(--accent);
 }

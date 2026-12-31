@@ -1,10 +1,10 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FilePayload } from "@/types";
 import { label } from "@/lib/ui-labels";
 import { FileApiError, fileRequest } from "@/lib/file-api";
-import { discardDraft, storeDraft } from "@/lib/drafts";
+import { createDraftQueue } from "@/lib/draft-queue";
 import { assetPayload } from "@/lib/attachments";
-import { canSaveTab, observeFile, savedTab, snapshot, type OpenTab, type SavedFile } from "@/lib/documents";
+import { canSaveTab, documentString, observeFile, savedTab, type OpenTab, type SavedFile } from "@/lib/documents";
 
 export function useDocuments(localeRef: { current: string }, folderOpen: { current: boolean }, rootDir: { current: string }) {
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -12,6 +12,21 @@ export function useDocuments(localeRef: { current: string }, folderOpen: { curre
   const reads = useRef(new Map<string, symbol>());
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [draftFailed, setDraftFailed] = useState(false);
+  const [drafts] = useState(() => createDraftQueue(() => setDraftFailed(true)));
+  const flushDrafts = drafts.flush;
+
+  useEffect(() => {
+    const onVisibilityChange = () => { if (document.hidden) flushDrafts(); };
+    window.addEventListener("pagehide", flushDrafts);
+    window.addEventListener("beforeunload", flushDrafts);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushDrafts);
+      window.removeEventListener("beforeunload", flushDrafts);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      flushDrafts();
+    };
+  }, [flushDrafts]);
 
   const commitTabs = useCallback((updater: (prev: OpenTab[]) => OpenTab[]) => {
     const previous = tabsRef.current;
@@ -22,22 +37,15 @@ export function useDocuments(localeRef: { current: string }, folderOpen: { curre
       before.delete(tab.id);
       if (prev === tab) continue;
       if (prev && tab.abs !== prev.abs) reads.current.delete(prev.id);
-      if (tab.draft === null) {
-        if (prev?.draft != null) void discardDraft(tab.id).catch(() => setDraftFailed(true));
-      } else if (tab.draft !== prev?.draft || tab.abs !== prev.abs || tab.file?.version !== prev.file?.version
-        || tab.root !== prev.root || tab.assets !== prev.assets) {
-        const record = snapshot(tab);
-        if (record) void storeDraft(record).catch(() => setDraftFailed(true));
-        else setDraftFailed(true);
-      }
+      drafts.update(tab, prev);
     }
     for (const removed of before.values()) {
       reads.current.delete(removed.id);
-      if (removed.draft !== null) void discardDraft(removed.id).catch(() => setDraftFailed(true));
+      if (removed.draft !== null) drafts.discard(removed.id);
     }
     tabsRef.current = next;
     setTabs(next);
-  }, []);
+  }, [drafts]);
 
   const updateTab = useCallback((key: string, updater: (tab: OpenTab) => OpenTab) => {
     commitTabs(prev => prev.map(tab => tab.key === key ? updater(tab) : tab));
@@ -66,7 +74,7 @@ export function useDocuments(localeRef: { current: string }, folderOpen: { curre
     const tab = tabsRef.current.find(item => item.key === key);
     if (!tab?.file || tab.draft === null || !canSaveTab(tab)) return;
     const { abs, version } = tab.file;
-    const text = tab.draft;
+    const text = documentString(tab.draft);
     reads.current.delete(tab.id);
     updateTab(key, item => ({ ...item, saving: true, saveFeedback: undefined }));
     setSaveNotice(null);
@@ -109,5 +117,6 @@ export function useDocuments(localeRef: { current: string }, folderOpen: { curre
     }
   }, [loadTab, localeRef, folderOpen, rootDir, updateTab]);
 
-  return { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed };
+  return { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed,
+    flushDrafts };
 }

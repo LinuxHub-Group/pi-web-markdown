@@ -609,7 +609,7 @@ mod reveal {
     }
 }
 
-// WebView2 routes OS file drops to the shell, not the textarea. Probe the
+// WebView2 routes OS file drops to the shell, not the editor. Probe the
 // client position before reading any bytes; never grant access to the source
 // directory for an attachment. A tab change during the read cancels insertion.
 fn handle_drop(app: &AppHandle, paths: &[PathBuf], x: f64, y: f64) {
@@ -620,8 +620,9 @@ fn handle_drop(app: &AppHandle, paths: &[PathBuf], x: f64, y: f64) {
     let Some(window) = app.get_webview_window("main") else { return };
     let port = *app.state::<Arc<AppState>>().port.lock().unwrap();
     let local = format!("location.origin==='http://127.0.0.1:{port}' && location.pathname==='/'");
+    let editor = ":is(textarea.md-editor,div.md-virtual-editor)";
     let probe = format!(
-        "({local}) ? (document.elementFromPoint({x}/devicePixelRatio,{y}/devicePixelRatio)?.dataset.dropId || 'open') : 'ignore'"
+        "({local}) ? (document.elementFromPoint({x}/devicePixelRatio,{y}/devicePixelRatio)?.closest('{editor}[data-drop-id]')?.dataset.dropId || 'open') : 'ignore'"
     );
     let (tx, rx) = std::sync::mpsc::channel();
     if window.eval_with_callback(probe, move |result| { let _ = tx.send(result); }).is_err() {
@@ -637,7 +638,7 @@ fn handle_drop(app: &AppHandle, paths: &[PathBuf], x: f64, y: f64) {
     }
     let files = serde_json::json!(server::dropped::read(paths));
     let _ = window.eval(format!(
-        "if ({local}) document.querySelector('textarea[data-drop-id=\"{id}\"]')?.dispatchEvent(new CustomEvent('pi-md-attach',{{detail:{files}}}));"
+        "if ({local}) document.querySelector('{editor}[data-drop-id=\"{id}\"]')?.dispatchEvent(new CustomEvent('pi-md-attach',{{detail:{files}}}));"
     ));
 }
 

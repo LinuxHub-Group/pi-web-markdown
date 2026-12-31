@@ -1,4 +1,6 @@
-import { memo, type MouseEvent, type ReactNode, useDeferredValue, useMemo, useRef } from "react";
+import { memo, type MouseEvent, type ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { VirtualEditor, type EditorHandoff } from "./VirtualEditor";
+import { documentString, type DocumentText } from "@/lib/documents";
 import { previewSections, SECTION_THRESHOLD } from "@/lib/preview-sections";
 import { SectionedPreview } from "./SectionedPreview";
 import { revealFragment } from "@/lib/preview-window";
@@ -20,17 +22,18 @@ import {
   preparePreview,
 } from "@/lib/markdown";
 import { isPlantUmlLang } from "@/lib/plantuml";
-import { AUTO_DIRECTION_LIMIT, textDirection } from "@/lib/notes";
+import { AUTO_DIRECTION_LIMIT, needsVirtualEditor, textDirection } from "@/lib/notes";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import type { FilePayload } from "@/types";
 import type { DraftAsset } from "@/lib/attachments";
 import "@/styles/editor.css";
 
-interface ViewerProps extends AttachmentProps {
+interface ViewerProps extends Omit<AttachmentProps, "onChange"> {
+  onChange: (text: DocumentText, assets?: DraftAsset[]) => void;
   file: FilePayload;
   mode: "preview" | "source" | "split";
   /** Current text: the saved content, or the unsaved draft while editing. */
-  content: string;
+  content: DocumentText;
   editable: boolean;
   wrapLines?: boolean;
   /** Absolute path of the reader's root folder; local links are confined to it. */
@@ -55,13 +58,25 @@ function rawUrl(absPath: string): string {
  * MermaidBlock, PlantUmlBlock, FrontmatterCard, local file links).
  */
 function MarkdownPreview({ file, content, rootDir, onOpenFile, assets, mode }: ViewerProps) {
-  const deferred = useDeferredValue(content);
-  const text = mode === "split" && content.length >= SECTION_THRESHOLD ? deferred : content;
+  // Delay only the preview, never the editor, the dirty flag or a manual save.
+  const [settled, setSettled] = useState(content);
+  const live = mode === "split" && typeof content !== "string";
+  useEffect(() => {
+    if (!live) {
+      if (mode === "split" && needsVirtualEditor(file, content)) setSettled(content);
+      return;
+    }
+    const timer = window.setTimeout(() => setSettled(content), 300);
+    return () => window.clearTimeout(timer);
+  }, [content, live, mode, file]);
+  const deferred = useDeferredValue(live ? settled : content);
+  const preview = mode === "split" && (live || content.length >= SECTION_THRESHOLD) ? deferred : content;
+  const text = documentString(preview);
   return <PreviewBody directory={getFileDirectory(file.abs)} content={text} rootDir={rootDir} onOpenFile={onOpenFile} assets={assets} />;
 }
 
 const PreviewBody = memo(function PreviewBody({ directory: markdownDirectory, content, rootDir, onOpenFile, assets }:
-  Pick<ViewerProps, "content" | "rootDir" | "onOpenFile" | "assets"> & { directory: string }) {
+  Pick<ViewerProps, "rootDir" | "onOpenFile" | "assets"> & { directory: string; content: string }) {
   const pending = useMemo(() => new Map(assets?.map(asset => [`assets/${asset.name}`, asset])), [assets]);
 
   const frontmatter = useMemo(
@@ -140,7 +155,7 @@ const PreviewBody = memo(function PreviewBody({ directory: markdownDirectory, co
   );
 });
 
-function SourceEditor(props: ViewerProps) {
+function SourceEditor(props: ViewerProps & { content: string; handoff: EditorHandoff }) {
   const { content, editable, file, locale, wrapLines = true } = props;
   const markdown = file.kind === "markdown";
   const tabReleased = useRef(false);
@@ -148,6 +163,19 @@ function SourceEditor(props: ViewerProps) {
   // Keep the unit stable across repeated indentation until the baseline changes.
   const indent = useRef<{ version?: string; unit: string } | null>(null);
   const { ref, change, composing, plainPaste, onPaste, onDragOver, onDrop } = useEditorInput(props, markdown);
+  const { handoff } = props;
+  useLayoutEffect(() => {
+    const editor = ref.current!;
+    const caret = handoff.current;
+    handoff.current = null;
+    if (caret && document.activeElement === document.body) {
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(caret.from, caret.to);
+    }
+    return () => {
+      if (document.activeElement === editor) handoff.current = { from: editor.selectionStart, to: editor.selectionEnd };
+    };
+  }, [ref, handoff]);
   const dir = useMemo(() => content.length > AUTO_DIRECTION_LIMIT ? textDirection(content) : "auto", [content]);
   return (
     <div className="md-editor-wrap">
@@ -194,13 +222,21 @@ function SourceEditor(props: ViewerProps) {
   );
 }
 
-export function Viewer(props: ViewerProps) {
-  const { file, mode, locale } = props;
-  const editor = (
+function EditorPane(props: ViewerProps) {
+  // This ref survives crossing the size threshold, but not a tab/view switch.
+  const handoff: EditorHandoff = useRef(null);
+  return (
     <div className="md-source-wrap md-source-editor-wrap">
-      <SourceEditor {...props} />
+      {typeof props.content !== "string" || needsVirtualEditor(props.file, props.content)
+        ? <VirtualEditor {...props} handoff={handoff} />
+        : <SourceEditor {...props} content={props.content} handoff={handoff} />}
     </div>
   );
+}
+
+export function Viewer(props: ViewerProps) {
+  const { file, mode, locale } = props;
+  const editor = <EditorPane {...props} />;
 
   if (file.kind === "markdown") {
     if (!props.editable) return <MarkdownPreview {...props} />;
@@ -219,7 +255,7 @@ export function Viewer(props: ViewerProps) {
   }
 
   if (file.kind === "text") {
-    return <ReadOnlySource content={props.content} language={file.language} wrapLines={props.wrapLines} />;
+    return <ReadOnlySource content={documentString(props.content)} language={file.language} wrapLines={props.wrapLines} />;
   }
 
   if (file.kind === "image") {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import 'fake-indexeddb/auto';
+import { Text } from '@codemirror/state';
+import { createDraftQueue } from '../src/lib/draft-queue.ts';
 import { discardDraft, listDrafts, storeDraft } from '../src/lib/drafts.ts';
 import { prepareAssets, assetPayload } from '../src/lib/attachments.ts';
 import { editTab, observeFile, recoveredTab, savedTab, snapshot, tabIsDirty } from '../src/lib/documents.ts';
@@ -12,6 +14,102 @@ const note = (content = 'A') => ({
 const opened = () => ({ id: crypto.randomUUID(), root: '/notes', key: note().abs, abs: note().abs,
   file: note(), draft: null, loading: false, error: null });
 const saved = { version: 'revision-B', mtime: 2, size: 1 };
+
+const large = 'x'.repeat(256 * 1024 + 1);
+function draftQueue(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failed = t.mock.fn();
+  t.after(() => assert.equal(failed.mock.callCount(), 0));
+  return createDraftQueue(failed);
+}
+
+test('draft backup defers Text serialization and debounces large strings until 500 ms idle', async t => {
+  const queue = draftQueue(t);
+  const first = { ...opened(), draft: Text.of(['not yet serialized']) };
+  const stringify = t.mock.method(first.draft, 'toString');
+  queue.update(first);
+  t.mock.timers.tick(400);
+  const next = { ...first, draft: large };
+  queue.update(next, first);
+  t.mock.timers.tick(499);
+  assert.equal(stringify.mock.callCount(), 0);
+  assert.deepEqual(await listDrafts(first.root), []);
+  t.mock.timers.tick(1);
+  const [record] = await listDrafts(first.root);
+  assert.equal(record.content, large);
+  await discardDraft(first.id);
+});
+
+test('continuous edits back up the latest draft within two seconds per open instance', async t => {
+  const queue = draftQueue(t);
+  let current = opened();
+  for (let i = 0; i < 5; i++) {
+    if (i) t.mock.timers.tick(400);
+    const next = { ...current, draft: large + i };
+    queue.update(next, current);
+    current = next;
+  }
+  const other = { ...opened(), draft: large };
+  queue.update(other);
+  t.mock.timers.tick(399);
+  assert.deepEqual(await listDrafts(current.root), []);
+  t.mock.timers.tick(1);
+  const records = await listDrafts(current.root);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].content, current.draft);
+  t.mock.timers.tick(100);
+  assert.equal((await listDrafts(current.root)).length, 2);
+  await Promise.all([discardDraft(current.id), discardDraft(other.id)]);
+});
+
+test('small drafts persist immediately; save, undo and close cancel pending backups and remove old records', async t => {
+  const queue = draftQueue(t);
+  const small = { ...opened(), draft: large.slice(1) };
+  const pending = { ...small, draft: large };
+  queue.update(pending);
+  queue.update(small, pending);
+  assert.equal((await listDrafts(small.root))[0].content, small.draft);
+  t.mock.timers.tick(2000);
+  assert.equal((await listDrafts(small.root))[0].content, small.draft);
+  queue.update(pending, small);
+  queue.update(savedTab(pending, large, saved), pending);
+  const undo = { ...opened(), draft: large };
+  queue.update(undo);
+  queue.update(editTab(undo, undo.file.content), undo);
+  const closed = { ...opened(), draft: large };
+  queue.update(closed);
+  queue.discard(closed.id);
+  queue.flush();
+  t.mock.timers.tick(2500);
+  assert.deepEqual(await listDrafts(small.root), []);
+});
+
+test('flush drains all pending backups once with the latest rename and post-save baseline', async t => {
+  const queue = draftQueue(t);
+  const original = { ...opened(), draft: large };
+  const renamed = { ...original, abs: '/notes/renamed.md' };
+  const updated = savedTab(renamed, 'B', saved);
+  const other = { ...opened(), draft: Text.of(['second', 'draft']) };
+  const stringify = t.mock.method(other.draft, 'toString');
+  queue.update(original);
+  queue.update(renamed, original);
+  queue.update(updated, renamed);
+  queue.update(other);
+  assert.equal(stringify.mock.callCount(), 0);
+  queue.flush();
+  const records = await listDrafts(original.root);
+  assert.equal(records.length, 2);
+  assert.equal(records.find(item => item.key === other.id).content, 'second\ndraft');
+  const record = records.find(item => item.key === original.id);
+  assert.equal(record.abs, renamed.abs);
+  assert.equal(record.version, saved.version);
+  assert.equal(record.content, original.draft);
+  await Promise.all([discardDraft(original.id), discardDraft(other.id)]);
+  queue.flush();
+  t.mock.timers.tick(2500);
+  assert.equal(stringify.mock.callCount(), 1);
+  assert.deepEqual(await listDrafts(original.root), []);
+});
 
 test('screenshots stay with a renamed draft, survive recovery and follow undo / redo without writing stale links', async () => {
   const first = prepareAssets([new File(['image'], 'scope.png', { type: 'image/png' })]);

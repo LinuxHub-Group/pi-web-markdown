@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { history, redo, undo } from '@codemirror/commands';
+import { EditorState, Transaction } from '@codemirror/state';
+import { EditorView, ViewPlugin } from '@codemirror/view';
+import { largeInput } from '../src/lib/large-input.ts';
 import { applyIndent, detectIndentUnit, indentEdit, indentShortcut } from '../src/lib/indent.ts';
 
 test('infer indentation from nonblank lines; ignore alignment, cap deep runs and default to two spaces', () => {
@@ -97,4 +101,107 @@ test('when the browser refuses the command, sync the changed draft exactly once'
   const { changes, editor } = simulate('  a\n  b', 2, 7, true, false);
   assert.deepEqual(changes, ['a\nb']);
   assert.deepEqual([editor.selectionStart, editor.selectionEnd, editor.selectionDirection], [0, 3, 'backward']);
+});
+
+// Capture DOM callbacks without a browser; use real CM transactions and history.
+function largeEditor(t, doc, anchor, head = anchor) {
+  const changes = [], errors = [];
+  const props = { documentId: 'note', allowAssets: true, onChange: assert.fail, onAssetError: key => errors.push(key) };
+  const host = Object.assign(new EventTarget(), { dataset: { dropId: props.documentId } });
+  let handlers, mount;
+  t.mock.method(EditorView, 'domEventHandlers', events => { handlers = events; return []; });
+  t.mock.method(ViewPlugin, 'define', create => { mount = create; return []; });
+  const input = largeInput(() => props, (doc, assets) => {
+    if (assets) props.assets = assets;
+    changes.push({ doc, assets });
+  });
+  t.mock.restoreAll();
+  const view = {
+    dom: { parentElement: host }, focus() {},
+    state: EditorState.create({ doc, selection: { anchor, head }, extensions: [history(), input] }),
+    dispatch(spec) {
+      const tr = spec instanceof Transaction ? spec : view.state.update(spec);
+      view.state = tr.state;
+      for (const listen of tr.state.facet(EditorView.updateListener)) {
+        listen({ state: tr.state, docChanged: tr.docChanged, transactions: [tr] });
+      }
+    },
+  };
+  const plugin = mount(view);
+  t.after(() => plugin.destroy());
+  const key = (key, options) => handlers.keydown({ key, ...options }, view);
+  const paste = (formats, files = []) => handlers.paste({ clipboardData: { files, getData: k => formats[k] ?? '' } }, view);
+  return { view, host, props, changes, errors, key, paste, handlers };
+}
+
+test('large editor indents far from the start, retains backward selection and releases Tab until focus', t => {
+  const prefix = 'line\n'.repeat(40000), pos = prefix.length;
+  const original = prefix + '    ab\n    cd';
+  const { view, key, handlers, changes } = largeEditor(t, original, pos + 8, pos + 1);
+  t.mock.method(view.state.doc, 'toString', assert.fail);
+  view.compositionStarted = true;
+  assert.equal(key('Tab'), false);
+  view.compositionStarted = false;
+  assert.equal(key('Escape'), true);
+  assert.equal(key('Tab', { shiftKey: true }), false);
+  assert.equal(changes.length, 0);
+  handlers.focus();
+  assert.equal(key('Tab', { shiftKey: true }), true);
+  assert.equal(changes[0].doc.sliceString(pos), 'ab\ncd');
+  const { anchor, head } = view.state.selection.main;
+  assert.deepEqual([anchor, head], [pos + 3, pos]);
+  assert.ok(undo(view));
+  assert.equal(view.state.doc.sliceString(pos), '    ab\n    cd');
+  assert.ok(redo(view));
+  assert.equal(key('Tab'), true);
+  assert.equal(view.state.doc.sliceString(pos), '    ab\ncd');
+});
+
+test('large editor delegates plain/IME paste and isolates converted paste from subsequent typing', t => {
+  const { view, key, paste, handlers, changes } = largeEditor(t, '甲旧乙', 1, 2);
+  const rich = { 'text/html': '<strong>新</strong>', 'text/plain': '新' };
+  assert.equal(paste({ 'text/plain': 'code' }), false);
+  key('V', { ctrlKey: true, shiftKey: true });
+  assert.equal(paste(rich), false);
+  handlers.keyup();
+  view.compositionStarted = true;
+  assert.equal(paste(rich), false);
+  view.compositionStarted = false;
+  assert.equal(paste(rich), true);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].doc.toString(), '甲**新**乙');
+  view.dispatch({ ...view.state.replaceSelection('!'), userEvent: 'input.type' });
+  assert.ok(undo(view));
+  assert.equal(view.state.doc.toString(), '甲**新**乙');
+  assert.ok(undo(view));
+  assert.equal(view.state.doc.toString(), '甲旧乙');
+});
+
+test('large editor publishes attachment bytes with the link once and checks the current drop target', t => {
+  const { view, host, props, changes, errors, paste } = largeEditor(t, '旧', 0, 1);
+  const files = [new File(['PNG'], '图.png', { type: 'image/png' })];
+  props.allowAssets = false;
+  assert.equal(paste({}, files), true);
+  assert.deepEqual(errors, ['md.assetFolder']);
+  props.allowAssets = true;
+  assert.equal(paste({}, files), true);
+  assert.equal(changes.length, 1);
+  const [{ doc, assets }] = changes;
+  assert.equal(doc.toString(), `![图.png](assets/${assets[0].name})`);
+  assert.ok(undo(view));
+  assert.equal(changes[1].doc.toString(), '旧');
+  assert.ok(redo(view));
+  assert.ok(changes[2].doc.eq(doc));
+  assert.equal(changes[2].assets, undefined);
+  const drop = Object.assign(new Event('drop', { cancelable: true }), { dataTransfer: { files } });
+  host.dispatchEvent(drop);
+  assert.ok(drop.defaultPrevented);
+  assert.equal(changes[3].assets.length, 2);
+  const native = new CustomEvent('pi-md-attach', { detail: [{ type: 'application/pdf', name: 'a.pdf', data: btoa('PDF') }] });
+  host.dispatchEvent(native);
+  assert.equal(changes[4].assets.length, 3);
+  assert.ok(changes[4].doc.toString().endsWith(`[a.pdf](assets/${changes[4].assets[2].name})`));
+  props.documentId = 'other';
+  host.dispatchEvent(native);
+  assert.equal(changes.length, 5);
 });

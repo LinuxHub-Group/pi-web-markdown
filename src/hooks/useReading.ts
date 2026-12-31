@@ -3,12 +3,15 @@ import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import { revealSection } from "@/lib/preview-window";
 import { locateSource, pathKey, readHeadings, ReadingHistory, sourceBlock, type Heading, type Visit } from "@/lib/reading";
 import type { ViewMode } from "@/types";
+import { documentString, type DocumentText } from "@/lib/documents";
+import { virtualSources } from "@/components/VirtualEditor";
 
 interface ReadingOptions {
   viewerRef: RefObject<HTMLElement | null>;
   abs: string;
   root: string;
-  content: string;
+  content: DocumentText;
+  virtual: boolean;
   mode: ViewMode;
   ready: boolean;
   openAbs: (abs: string) => void;
@@ -56,24 +59,28 @@ function previewTop(block: HTMLElement, line: number, query?: string) {
 
 function panes(viewer: HTMLElement) {
   const preview = viewer.querySelector<HTMLElement>(".md-split-preview") ?? viewer;
-  const editor = viewer.querySelector<HTMLTextAreaElement>("textarea.md-editor");
+  const textarea = viewer.querySelector<HTMLTextAreaElement>("textarea.md-editor");
+  const host = viewer.querySelector<HTMLElement>(".md-virtual-editor");
+  const virtual = host && virtualSources.get(host);
+  const editor = virtual ?? textarea;
   function capture(visit: Visit) {
     if (!editor || preview !== viewer) visit.preview = preview.scrollTop;
     if (editor) visit.source = editor.scrollTop;
   }
-  function restore(visit: Visit, content: string) {
+  function restore(visit: Visit, content: DocumentText) {
     const target = visit.target;
     CSS.highlights?.delete("pi-md-hit");
     preview.scrollLeft = 0;
     if (target) {
-      const { line, start, end } = locateSource(editor?.value ?? content, target.line, target.query);
+      const { line, start, end } = locateSource(virtual?.doc ?? textarea?.value ?? content, target.line, target.query);
       const find = () => sourceBlock(preview.querySelectorAll<HTMLElement>("[data-source-line]"), line);
       const position = (block?: HTMLElement) => {
         preview.scrollTop = block
           ? preview.scrollTop + previewTop(block, line, target.query) - preview.getBoundingClientRect().top - 20
           : 0;
       };
-      if (editor) revealSource(editor, start, end);
+      if (virtual) virtual.reveal(start, end);
+      else if (textarea) revealSource(textarea, start, end);
       const block = find();
       if (block && revealSection(block, () => {
         position(find());
@@ -89,10 +96,10 @@ function panes(viewer: HTMLElement) {
     }
     capture(visit);
   }
-  return { preview, editor, capture, restore };
+  return { preview, source: host ?? textarea, capture, restore };
 }
 
-export function useReading({ viewerRef, abs, root, content, mode, ready, openAbs }: ReadingOptions) {
+export function useReading({ viewerRef, abs, root, content, mode, virtual, ready, openAbs }: ReadingOptions) {
   const [history] = useState(() => {
     try { return new ReadingHistory(window.localStorage.getItem(STORAGE_KEY)); }
     catch { return new ReadingHistory(); }
@@ -111,16 +118,17 @@ export function useReading({ viewerRef, abs, root, content, mode, ready, openAbs
     // Cache during scroll, not during cleanup: React may already have replaced the old DOM by then.
     const capture = () => { if (history.current) view.capture(history.current); };
     view.preview.addEventListener("scroll", capture);
-    view.editor?.addEventListener("scroll", capture);
+    // CodeMirror's scrolling element is mounted asynchronously inside the host.
+    view.source?.addEventListener("scroll", capture, true);
     window.addEventListener("pagehide", sync);
     return () => {
       CSS.highlights?.delete("pi-md-hit");
       view.preview.removeEventListener("scroll", capture);
-      view.editor?.removeEventListener("scroll", capture);
+      view.source?.removeEventListener("scroll", capture, true);
       window.removeEventListener("pagehide", sync);
     };
     // Live reloads and ordinary edits must not reset the scroll position.
-  }, [abs, root, ready, mode, history, sync, viewerRef]);
+  }, [abs, root, ready, mode, virtual, history, sync, viewerRef]);
 
   function navigate(move: () => void) {
     const view = ready && viewerRef.current ? panes(viewerRef.current) : null;
@@ -136,8 +144,12 @@ export function useReading({ viewerRef, abs, root, content, mode, ready, openAbs
   // Keep the AST off the typing/rendering path while the sidebar shows the file tree.
   const outline = useMemo(() => {
     let cached: Heading[] | undefined;
-    return () => cached ??= ready && /\.(md|markdown|mdown|mkd|mdx)$/i.test(abs)
-      ? readHeadings(content, splitMarkdownMetadata(content).body) : [];
+    return () => {
+      if (!ready || !/\.(md|markdown|mdown|mkd|mdx)$/i.test(abs)) return [];
+      if (cached) return cached;
+      const text = documentString(content);
+      return cached = readHeadings(text, splitMarkdownMetadata(text).body);
+    };
   }, [abs, ready, content]);
 
   return {

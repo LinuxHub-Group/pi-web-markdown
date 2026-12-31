@@ -10,7 +10,7 @@ import { createServer } from 'vite';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const vite = await createServer({
   root, configFile: false, resolve: { alias: { '@': `${root}src` } },
-  server: { middlewareMode: true, watch: null, hmr: false }, optimizeDeps: { noDiscovery: true },
+  server: { middlewareMode: true, watch: null, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
 const { Viewer } = await vite.ssrLoadModule('/src/components/Viewer.tsx');
@@ -129,6 +129,21 @@ test('editor changes only soft wrapping in source and split, retaining the nativ
       assert.doesNotMatch(html, /md-readonly-source/);
     }
   }
+});
+
+test('large source and split mount a lazy virtual editor instead of embedding the document in a textarea', () => {
+  const content = '# 章节\n\n正文\n\n'.repeat(30000) + 'TIM1_CCR4';
+  const options = { name: 'mixed.md', kind: 'markdown', editable: true };
+  for (const mode of ['source', 'split']) {
+    const html = render(content, { ...options, mode });
+    assert.match(html, /class="md-virtual-editor"/);
+    assert.doesNotMatch(html, /<textarea|contenteditable/);
+    assert.equal(html.includes('md-split-preview'), mode === 'split');
+    assert.equal(html.match(/TIM1_CCR4/g)?.length ?? 0, mode === 'split' ? 1 : 0);
+  }
+  const blocked = render(content, { ...options, editable: false, mode: 'source' });
+  assert.doesNotMatch(blocked, /md-virtual-editor|<textarea/);
+  assert.match(blocked, /data-preview-pending/);
 });
 
 test('long preview and split mount only the first group, preserving inert text and the entire draft', () => {

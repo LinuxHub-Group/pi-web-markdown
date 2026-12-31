@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { lineBreaks } from "@/lib/preview-sections";
 import { useReading } from "@/hooks/useReading";
-import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
+import { creationShortcut, documentMode, editableNote, needsVirtualEditor, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
 import { copyText } from "@/lib/clipboard";
 import { NoteActions } from "@/components/NoteActions";
 import { EmptyWorkspace, OpenActions, WorkspaceIcon } from "@/components/WorkspaceActions";
@@ -9,7 +9,7 @@ import { assetPayload } from "@/lib/attachments";
 import { SearchField, SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
-import { canSaveTab, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
+import { canSaveTab, documentString, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
 import { discardDraft, listDrafts, type Draft } from "@/lib/drafts";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { ConflictBar, RecoveryDialog } from "@/components/RecoveryDialog";
@@ -195,7 +195,7 @@ export function App() {
   );
   const folderOpenRef = useRef(folderOpen);
 
-  const { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, saveNotice, setSaveNotice, draftFailed, setDraftFailed } = useDocuments(localeRef, folderOpenRef, rootDirRef);
+  const { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, flushDrafts, saveNotice, setSaveNotice, draftFailed, setDraftFailed } = useDocuments(localeRef, folderOpenRef, rootDirRef);
   const [recovery, setRecovery] = useState<{ root: string; drafts: Draft[] } | null>(null);
   const treeRequest = useRef(0);
   const infoRequest = useRef(0);
@@ -271,13 +271,14 @@ export function App() {
 
   const setActiveKey = useCallback((key: string | null) => {
     if (activeKeyRef.current !== key) {
+      flushDrafts();
       setTemporaryMode(null);
       focusNewNote.current = null;
       setSaveNotice(null);
     }
     activeKeyRef.current = key;
     setActiveKeyState(key);
-  }, [setSaveNotice]);
+  }, [flushDrafts, setSaveNotice]);
 
   const expandAncestors = useCallback((relPath: string) => {
     const parts = relPath.split("/");
@@ -490,7 +491,8 @@ export function App() {
   const wrapLines = activeTab?.wrapLines ?? wrapsByDefault(file);
   const viewMode = documentMode(file, temporaryMode ?? mode);
   const reading = useReading({ viewerRef, abs: activeTab?.abs ?? "", root: folderOpen ? rootDir : "",
-    content: currentText, mode: viewMode, ready: !!file, openAbs });
+    content: currentText, mode: viewMode, ready: !!file, openAbs,
+    virtual: editable && viewMode !== "preview" && needsVirtualEditor(file, currentText) });
 
   // Wait for this exact placeholder to resolve, never for an unrelated tab or SSE update.
   useEffect(() => {
@@ -918,7 +920,10 @@ export function App() {
   const watchable = typeof EventSource !== "undefined" && !!file && !!relativeToRoot(file.abs, rootDir);
   const watchHint = label(locale, !watchable ? "md.unwatched" : watching ? "md.watching" : "md.reconnecting");
   const countLines = file?.content != null && (file.kind === "markdown" || file.kind === "text");
-  const lineCount = useMemo(() => countLines ? lineBreaks(currentText) + 1 : null, [countLines, currentText]);
+  const lineCount = useMemo(() => {
+    if (!countLines) return null;
+    return typeof currentText === "string" ? lineBreaks(currentText) + 1 : currentText.lines;
+  }, [countLines, currentText]);
 
   const activeRelPath = folderOpen && activeTab ? relativeToRoot(activeTab.abs, rootDir) : null;
   const activeRootDir = !activeTab
@@ -1003,11 +1008,13 @@ export function App() {
 
   async function saveCopy(tab: OpenTab, name: string) {
     const root = rootDirRef.current;
-    const payload = await assetPayload(tab.draft ?? "", tab.assets);
+    if (tab.draft === null) return;
+    const content = documentString(tab.draft);
+    const payload = await assetPayload(content, tab.assets);
     if (payload.assets && (root !== tab.root || !folderOpenRef.current)) throw new Error(label(locale, "md.assetFolder"));
     const result = await fileRequest<{ path: string }>("/api/save-as", {
       ...payload,
-      root, path: tab.abs, name, content: tab.draft,
+      root, path: tab.abs, name, content,
     });
     if (root !== rootDirRef.current) return;
     const current = tabsRef.current.find(item => item.id === tab.id);

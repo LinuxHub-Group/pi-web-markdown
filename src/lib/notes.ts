@@ -1,14 +1,17 @@
 import type { FilePayload, ViewMode } from "../types";
 
-// A plain textarea cannot stay responsive on very large notes, so above this
-// many characters a note opens as a read-only preview even if the file is
-// writable. One constant to change if the editor ever virtualizes.
-export const NOTE_EDIT_LIMIT = 256 * 1024;
+// A rendering threshold in UTF-16 units, not a write permission or byte limit.
+export const LARGE_NOTE_THRESHOLD = 256 * 1024;
+
+export function needsVirtualEditor(file: FilePayload | null, text: string | { length: number }): boolean {
+  // Keep a shrinking draft on its existing editor until it is saved.
+  return typeof text !== "string" || text.length > LARGE_NOTE_THRESHOLD || (file?.content?.length ?? 0) > LARGE_NOTE_THRESHOLD;
+}
 
 /** A Markdown renderer is not a write grant. Fail closed for old servers too. */
 export function editableNote(file: FilePayload | null | undefined): boolean {
   return file?.editable === true && file.kind === "markdown" && /[^/\\]\.md$/i.test(file.abs)
-    && typeof file.content === "string" && !!file.version && file.content.length <= NOTE_EDIT_LIMIT;
+    && typeof file.content === "string" && !!file.version;
 }
 
 export function documentMode(file: FilePayload | null, preferred: ViewMode): ViewMode {
@@ -51,9 +54,6 @@ export function needsSafeWrap(text: string): boolean {
 }
 
 export function readOnlyMessage(file: FilePayload | null): string {
-  if (file?.editable === true && typeof file.content === "string" && file.content.length > NOTE_EDIT_LIMIT) {
-    return "md.readOnlyEditor";
-  }
   switch (file?.readOnlyReason) {
     case "access": return "md.readOnlyAccess";
     case "size": return "md.readOnlySize";

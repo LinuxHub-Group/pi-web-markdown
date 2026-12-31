@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { absoluteClipboardPath } from '../src/lib/file-paths.ts';
-import { documentMode, editableNote, NOTE_EDIT_LIMIT, readOnlyMessage, wrapsByDefault } from '../src/lib/notes.ts';
+import { documentMode, editableNote, LARGE_NOTE_THRESHOLD, readOnlyMessage, wrapsByDefault } from '../src/lib/notes.ts';
 import { canSaveTab, editTab, observeFile, savedTab, snapshot } from '../src/lib/documents.ts';
 import { label } from '../src/lib/ui-labels.ts';
 
@@ -107,14 +107,17 @@ test('toolbar: read-only reasons are localized; code can wrap but cannot change 
   assert.match(wrapButton(render({ ...code, file: { ...code.file, content: 'x'.repeat(512 * 1024 + 1) } })), /disabled/);
 });
 
-test('toolbar: a note over the editor limit shows the size reason and locks all three modes', () => {
-  const big = { ...file, content: 'x'.repeat(NOTE_EDIT_LIMIT + 1) };
-  assert.equal(editableNote(big), false);
-  const key = readOnlyMessage(big);
-  const html = render({ ...original, file: big }, 'split');
-  assert.ok(html.includes(label('zh-CN', key)));
-  assert.equal(html.match(/class="file-viewer-mode-button" disabled/g).length, 3);
-  assert.match(saveButton(html), /disabled/);
+test('toolbar: large writable notes keep split, wrap and manual save, but server restrictions still win', () => {
+  const big = { ...file, content: 'x'.repeat(LARGE_NOTE_THRESHOLD + 1) };
+  assert.equal(editableNote(big), true);
+  const html = render({ ...edited, file: big }, 'split');
+  assert.doesNotMatch(html, /class="file-viewer-mode-button" disabled/);
+  assert.doesNotMatch(wrapButton(html), /disabled/);
+  assert.doesNotMatch(saveButton(html), /disabled/);
+  const blocked = render({ ...original, file: { ...big, editable: false, readOnlyReason: 'size' } });
+  assert.ok(blocked.includes(label('zh-CN', 'md.readOnlySize')));
+  assert.equal(blocked.match(/class="file-viewer-mode-button" disabled/g).length, 3);
+  assert.match(saveButton(blocked), /disabled/);
 });
 
 test('wrap defaults follow file names; manual choices survive a refresh and never enter a draft', () => {

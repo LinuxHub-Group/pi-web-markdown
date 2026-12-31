@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { copyText } from "@/lib/clipboard";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { getFileName } from "@/lib/file-paths";
-import { noteName } from "@/lib/notes";
+import { LARGE_NOTE_THRESHOLD, noteName } from "@/lib/notes";
 import { label } from "@/lib/ui-labels";
+import { documentString, type DocumentText } from "@/lib/documents";
 
 interface RecoveryProps {
   locale: string;
@@ -89,7 +90,7 @@ function Modal({ title, wide, onClose, children }: {
   );
 }
 
-function CopyDraft({ locale, text }: { locale: string; text: string }) {
+function CopyDraft({ locale, text }: { locale: string; text: DocumentText }) {
   const [notice, setNotice] = useState("");
   useEffect(() => {
     if (!notice) return;
@@ -98,7 +99,7 @@ function CopyDraft({ locale, text }: { locale: string; text: string }) {
   }, [notice]);
   return (
     <button type="button" className="md-confirm-btn" aria-live="polite" onClick={() => {
-      copyText(text).then(() => setNotice("md.copied"), () => setNotice("md.copyFailed"));
+      copyText(documentString(text)).then(() => setNotice("md.copied"), () => setNotice("md.copyFailed"));
     }}>
       {label(locale, notice || "md.copyDraft")}
     </button>
@@ -363,7 +364,7 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
 }
 
 export function ConflictBar({ locale, draft, disk, readOnly, onReload, onSaveAs }: {
-  locale: string; draft: string; disk: string | null; readOnly?: boolean; onReload: () => void; onSaveAs: (name: string) => Promise<void>;
+  locale: string; draft: DocumentText; disk: string | null; readOnly?: boolean; onReload: () => void; onSaveAs: (name: string) => Promise<void>;
 }) {
   const [panel, setPanel] = useState<"disk" | "save" | null>(null);
   const close = () => setPanel(null);
@@ -378,7 +379,9 @@ export function ConflictBar({ locale, draft, disk, readOnly, onReload, onSaveAs 
       <DiscardDraft locale={locale} reload={disk !== null} onDiscard={onReload} />
       {panel === "disk" && disk !== null && (
         <Modal wide title={label(locale, "md.viewDisk")} onClose={close}>
-          <textarea className="md-confirm-target md-disk-text" aria-label={label(locale, "md.viewDisk")} readOnly value={disk} />
+          {disk.length > LARGE_NOTE_THRESHOLD
+            ? <pre className="md-confirm-target md-disk-text" aria-label={label(locale, "md.viewDisk")} tabIndex={0}>{disk}</pre>
+            : <textarea className="md-confirm-target md-disk-text" aria-label={label(locale, "md.viewDisk")} readOnly value={disk} />}
           <div className="md-confirm-actions">
             <button type="button" className="md-confirm-btn" onClick={close}>{label(locale, "md.close")}</button>
           </div>

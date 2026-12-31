@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { creationShortcut, documentMode, editableNote, NOTE_EDIT_LIMIT, noteName, readOnlyMessage } from '../src/lib/notes.ts';
-import { editTab, observeFile, recoveredTab, snapshot } from '../src/lib/documents.ts';
+import { EditorState } from '@codemirror/state';
+import { creationShortcut, documentMode, editableNote, LARGE_NOTE_THRESHOLD, needsVirtualEditor, noteName } from '../src/lib/notes.ts';
+import { canSaveTab, documentString, editTab, observeFile, recoveredTab, rememberBaseline, savedTab, snapshot } from '../src/lib/documents.ts';
 
 const note = { abs: '/notes/test.md', content: '', kind: 'markdown', editable: true, version: 'initial' };
 const tab = file => ({ id: 'tab', key: file.abs, abs: file.abs, file, root: '/notes', draft: null });
@@ -41,19 +42,64 @@ test('only authorized .md payloads allow editing, regardless of the last note mo
   }
 });
 
-test('notes above the editor limit stay writable to the server but open as read-only previews', () => {
-  const atLimit = { ...note, content: 'x'.repeat(NOTE_EDIT_LIMIT) };
-  assert.equal(editableNote(atLimit), true);
-  assert.equal(documentMode(atLimit, 'split'), 'split');
-  for (const content of ['x'.repeat(NOTE_EDIT_LIMIT + 1), 'x'.repeat(3 * 1024 * 1024)]) {
+test('256 Ki switches the renderer, not edit permissions; large recovered drafts never use textarea', () => {
+  const atLimit = 'x'.repeat(LARGE_NOTE_THRESHOLD);
+  assert.equal(needsVirtualEditor(note, atLimit), false);
+  assert.equal(needsVirtualEditor(note, atLimit + '字'), true);
+  for (const content of [atLimit + 'x', 'x'.repeat(3 * 1024 * 1024)]) {
     const big = { ...note, content };
-    assert.equal(editableNote(big), false);
-    for (const preferred of ['preview', 'source', 'split']) assert.equal(documentMode(big, preferred), 'preview');
-    assert.equal(readOnlyMessage(big), 'md.readOnlyEditor');
-    const current = tab(big);
-    assert.equal(editTab(current, 'unwanted'), current);
-    assert.equal(snapshot(current), null);
+    assert.equal(needsVirtualEditor(big, 'shrunk'), true);
+    assert.equal(editableNote(big), true);
+    for (const mode of ['preview', 'source', 'split']) assert.equal(documentMode(big, mode), mode);
+    assert.equal(documentMode({ ...big, editable: false }, 'source'), 'preview');
+    assert.equal(editableNote({ ...big, version: undefined }), false);
   }
+});
+
+test('same-length replacements compare the mounted tree; preview and backup share one string', t => {
+  const content = '寄存器\n'.repeat(80000);
+  const current = tab({ ...note, content });
+  const state = EditorState.create({ doc: content });
+  rememberBaseline(current.file, state.doc);
+  const from = content.length - 2;
+  const change = state.update({ changes: { from, to: from + 1, insert: '值' } }).state;
+  const flatten = t.mock.method(change.doc, 'toString');
+  const edited = editTab(current, change.doc);
+  assert.equal(edited.draft, change.doc);
+  assert.equal(flatten.mock.callCount(), 0);
+  assert.equal(documentString(change.doc), snapshot(edited).content);
+  assert.equal(flatten.mock.callCount(), 1);
+  const restored = change.update({ changes: { from, to: from + 1, insert: '器' } }).state;
+  assert.equal(editTab(edited, restored.doc).draft, null);
+});
+
+test('virtual edits preserve snapshots, recovery, conflicts and changes during save', t => {
+  const content = '电机\n'.repeat(100000);
+  const current = tab({ ...note, content });
+  const state = EditorState.create({ doc: content });
+  const change = state.update({ changes: { from: content.length, insert: 'FOC' } }).state;
+  const flatten = t.mock.method(change.doc, 'toString', assert.fail);
+  const edited = editTab(current, change.doc);
+  assert.equal(edited.draft, change.doc);
+  assert.equal(canSaveTab(edited), true);
+  flatten.mock.restore();
+  const record = snapshot(edited);
+  assert.equal(record.content, content + 'FOC');
+  assert.equal(recoveredTab(current, record).draft, record.content);
+  assert.equal(editTab(edited, state.doc).draft, null);
+  const remote = { ...note, version: 'another', content: 'external' };
+  const conflict = observeFile(edited, remote);
+  assert.equal(conflict.conflict.disk, remote);
+  assert.equal(snapshot(conflict).content, record.content);
+  assert.equal(canSaveTab(conflict), false);
+  assert.equal(observeFile(edited, { ...remote, content: record.content }).draft, null);
+  const saving = { ...edited, saving: true };
+  const result = { version: 'saved' };
+  assert.equal(savedTab(saving, record.content, result).draft, null);
+  const next = savedTab(editTab(saving, state.doc), record.content, result);
+  assert.equal(next.file.content, record.content);
+  assert.equal(next.draft, state.doc);
+  assert.equal(snapshot(next).version, result.version);
 });
 
 test('non-md drafts from older releases remain exportable after refresh without granting write access', () => {
