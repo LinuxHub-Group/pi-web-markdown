@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lineBreaks } from "@/lib/preview-sections";
 import { useReading } from "@/hooks/useReading";
 import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
 import { copyText } from "@/lib/clipboard";
@@ -887,9 +888,8 @@ export function App() {
   const readOnlyHint = label(locale, readOnlyMessage(file));
   const watchable = typeof EventSource !== "undefined" && !!file && !!relativeToRoot(file.abs, rootDir);
   const watchHint = label(locale, !watchable ? "md.unwatched" : watching ? "md.watching" : "md.reconnecting");
-  const lineCount = file && file.content != null && (file.kind === "markdown" || file.kind === "text")
-    ? currentText.split("\n").length
-    : null;
+  const countLines = file?.content != null && (file.kind === "markdown" || file.kind === "text");
+  const lineCount = useMemo(() => countLines ? lineBreaks(currentText) + 1 : null, [countLines, currentText]);
 
   const activeRelPath = folderOpen && activeTab ? relativeToRoot(activeTab.abs, rootDir) : null;
   const activeRootDir = !activeTab

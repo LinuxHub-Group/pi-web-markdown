@@ -972,16 +972,28 @@
   line-height: 1.8;
 }
 
-.markdown-file-preview > :is(h1, h2, h3, h4, h5, h6) {
+.md-preview-section {
+  display: flow-root;
+  overflow-wrap: anywhere;
+}
+
+.md-preview-section[data-preview-pending] {
+  content-visibility: auto;
+  overflow: clip;
+  white-space: pre-wrap;
+  color: var(--text-muted);
+}
+
+:is(.markdown-file-preview, .md-preview-section) > :is(h1, h2, h3, h4, h5, h6) {
   margin-block: 1.45em 0.55em;
   scroll-margin-top: 1em;
   text-wrap: balance;
 }
 
-.markdown-file-preview > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
-.markdown-file-preview > h1 { letter-spacing: -0.02em; }
-.markdown-file-preview > h2 { padding-bottom: 0.35em; border-bottom: 1px solid var(--border); }
-.markdown-file-preview > :is(ul, ol, p) { margin-bottom: 1em; }
+:is(.markdown-file-preview, .md-preview-section:first-child) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+:is(.markdown-file-preview, .md-preview-section) > h1 { letter-spacing: -0.02em; }
+:is(.markdown-file-preview, .md-preview-section) > h2 { padding-bottom: 0.35em; border-bottom: 1px solid var(--border); }
+:is(.markdown-file-preview, .md-preview-section) > :is(ul, ol, p) { margin-bottom: 1em; }
 .markdown-file-preview tbody tr:hover { background: var(--bg-panel); }
 
 .md-source-wrap {

@@ -94,7 +94,7 @@ interface MarkdownFragmentClick {
  * fragment in the app's URL as a history entry. Modified clicks stay the
  * browser's.
  */
-export function jumpToMarkdownFragment(event: MarkdownFragmentClick): void {
+export function jumpToMarkdownFragment(event: MarkdownFragmentClick, reveal?: (body: Element, id: string, retry: () => void) => void): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const href = event.currentTarget.getAttribute("href");
   if (!href?.startsWith("#")) return;
@@ -106,10 +106,15 @@ export function jumpToMarkdownFragment(event: MarkdownFragmentClick): void {
   } catch {
     // A malformed escape is matched as written.
   }
+  const body = event.currentTarget.closest(".markdown-body");
+  if (!body) return;
   const name = CSS.escape(id);
-  event.currentTarget.closest(".markdown-body")
-    ?.querySelector(`[id="${name}"], a[name="${name}"]`)
-    ?.scrollIntoView({ block: "start" });
+  const find = () => body.querySelector(`[id="${name}"], a[name="${name}"]`);
+  const target = find();
+  if (target) target.scrollIntoView({ block: "start" });
+  else if (id.startsWith(markdownClobberPrefix)) {
+    reveal?.(body, id.slice(markdownClobberPrefix.length), () => find()?.scrollIntoView({ block: "start" }));
+  }
 }
 
 /**
@@ -927,9 +932,13 @@ export const markdownDocumentRehypePlugins: ReactMarkdownOptions["rehypePlugins"
 
 // Run after sanitization, deriving locations from the parser, never from raw HTML.
 export function preparePreview(source: string, body: string) {
+  const offset = source.slice(0, source.length - body.length).match(/\r\n?|\n/g)?.length ?? 0;
+  return preparePreviewSection(body, offset);
+}
+
+export function preparePreviewSection(body: string, offset: number) {
   const lines: number[] = [];
   const text = normalizeDisplayMath(body, lines);
-  const offset = source.slice(0, source.length - body.length).match(/\r\n?|\n/g)?.length ?? 0;
   const sourceLine = (line: number) => offset + (lines[line] ?? line);
   const markBlocks: Plugin<[], HastRoot> = () => tree => {
     function mark(parent: HastElement | HastRoot) {

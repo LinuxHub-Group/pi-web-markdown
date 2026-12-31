@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
+import { revealSection } from "@/lib/preview-window";
 import { locateSource, pathKey, readHeadings, ReadingHistory, sourceBlock, type Heading, type Visit } from "@/lib/reading";
 import type { ViewMode } from "@/types";
 
@@ -66,11 +67,21 @@ function panes(viewer: HTMLElement) {
     preview.scrollLeft = 0;
     if (target) {
       const { line, start, end } = locateSource(editor?.value ?? content, target.line, target.query);
-      const block = sourceBlock(preview.querySelectorAll<HTMLElement>("[data-source-line]"), line);
-      preview.scrollTop = block
-        ? preview.scrollTop + previewTop(block, line, target.query) - preview.getBoundingClientRect().top - 20
-        : 0;
+      const find = () => sourceBlock(preview.querySelectorAll<HTMLElement>("[data-source-line]"), line);
+      const position = (block?: HTMLElement) => {
+        preview.scrollTop = block
+          ? preview.scrollTop + previewTop(block, line, target.query) - preview.getBoundingClientRect().top - 20
+          : 0;
+      };
       if (editor) revealSource(editor, start, end);
+      const block = find();
+      if (block && revealSection(block, () => {
+        position(find());
+        capture(visit);
+      })) {
+        // Until the target commits, keep scroll anchoring near the requested section.
+        preview.scrollTop += block.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+      } else position(block);
       visit.target = undefined;
     } else {
       preview.scrollTop = editor && preview === viewer ? 0 : visit.preview;

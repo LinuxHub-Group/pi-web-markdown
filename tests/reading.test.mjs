@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { splitMarkdownMetadata } from '../src/lib/frontmatter.ts';
+import { observeSections, registerSection, revealFragment, revealSection } from '../src/lib/preview-window.ts';
 import { locateSource, readHeadings, ReadingHistory, sourceBlock } from '../src/lib/reading.ts';
 
 const outline = text => readHeadings(text, splitMarkdownMetadata(text).body);
@@ -18,6 +19,59 @@ test('outline uses original lines including BOM, YAML and CRLF; excludes code an
   ]);
   assert.deepEqual(outline('---\n---\n# x'), [{ line: 3, depth: 1, text: 'x' }]);
   assert.deepEqual(outline('---\n# visible\n---\n# y').map(h => h.line), [2, 4]);
+});
+
+test('section window skips stale work, protects a selection, and releases it after copying', t => {
+  const listeners = new Map();
+  const frames = new Map();
+  let notify, selected, serial = 0;
+  const globals = {
+    document: { addEventListener: (key, fn) => listeners.set(key, fn), removeEventListener: key => listeners.delete(key) },
+    window: { getSelection: () => ({ isCollapsed: !selected, containsNode: node => node === selected }) },
+    requestAnimationFrame(fn) { frames.set(++serial, fn); return serial; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    IntersectionObserver: class {
+      constructor(fn) { notify = fn; }
+      observe() {}
+      disconnect() {}
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name]);
+  }
+  const parts = Array.from({ length: 5 }, (_, index) => {
+    const part = { rich: !index, contains: () => false, hasAttribute: () => !part.rich };
+    t.after(registerSection(part, { show() { part.rich = true; }, hide() { part.rich = false; } }));
+    return part;
+  });
+  const close = observeSections({ children: parts, closest: () => null });
+  const move = (...near) => notify(parts.map((target, i) => ({ target, isIntersecting: near.includes(i) })));
+  const tick = () => { const [[id, fn]] = frames; frames.delete(id); fn(); };
+  selected = parts[0];
+  move(1, 2);
+  move(3, 4);
+  tick();
+  assert.deepEqual(parts.map(p => p.rich), [true, false, false, true, false]);
+  selected = null;
+  listeners.get('selectionchange')();
+  assert.equal(parts[0].rich, false);
+  close();
+  assert.equal(frames.size, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('direct navigation requests only the distant anchor section and retries after its commit', () => {
+  const target = { textContent: '<a id="end"></a>', hasAttribute: () => true };
+  let after, scrolled = false;
+  const unregister = registerSection(target, { show(callback) { after = callback; } });
+  revealFragment({ querySelectorAll: () => [{ textContent: '[go](#end)' }, target] }, 'end', () => { scrolled = true; });
+  assert.equal(scrolled, false);
+  after();
+  assert.equal(scrolled, true);
+  unregister();
+  assert.equal(revealSection(target, () => {}), false);
 });
 
 test('jump selects the closest literal hit in edited source, with textarea offsets and line fallback', () => {

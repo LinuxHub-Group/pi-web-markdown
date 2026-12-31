@@ -16,7 +16,7 @@ interface QuickOutlineProps {
 }
 
 // Checking the already rendered headings avoids parsing long notes a second
-// time. Ask for the sidebar's cached source locations only when the menu opens.
+// time. Use cached source locations for sectioned previews and the open menu.
 function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode }: QuickOutlineProps) {
   const [available, setAvailable] = useState(false);
   const [open, setOpen] = useState(false);
@@ -26,7 +26,8 @@ function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode }: QuickOut
   useEffect(() => {
     const refresh = () => {
       const rendered = viewerRef.current?.querySelectorAll(".markdown-file-preview :is(h1,h2,h3,h4,h5,h6)[data-source-line]");
-      const visible = !!rendered && rendered.length >= 3;
+      const visible = !!rendered && (rendered.length >= 3 ||
+        (!!viewerRef.current?.querySelector(".md-preview-sections") && getHeadings().length >= 3));
       setAvailable(visible);
       if (!visible) setOpen(false);
     };

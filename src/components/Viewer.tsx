@@ -1,4 +1,7 @@
-import { type MouseEvent, type ReactNode, useMemo, useRef } from "react";
+import { memo, type MouseEvent, type ReactNode, useDeferredValue, useMemo, useRef } from "react";
+import { previewSections, SECTION_THRESHOLD } from "@/lib/preview-sections";
+import { SectionedPreview } from "./SectionedPreview";
+import { revealFragment } from "@/lib/preview-window";
 import { useBlobUrl, useEditorInput, type AttachmentProps } from "@/hooks/useAttachments";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { FrontmatterCard } from "./FrontmatterCard";
@@ -50,15 +53,22 @@ function rawUrl(absPath: string): string {
  * (markdownPreviewRemarkPlugins / markdownPreviewRehypePlugins, CodeBlock,
  * MermaidBlock, PlantUmlBlock, FrontmatterCard, local file links).
  */
-function MarkdownPreview({ file, content, rootDir, onOpenFile, assets }: ViewerProps) {
-  const markdownDirectory = getFileDirectory(file.abs);
+function MarkdownPreview({ file, content, rootDir, onOpenFile, assets, mode }: ViewerProps) {
+  const deferred = useDeferredValue(content);
+  const text = mode === "split" && content.length >= SECTION_THRESHOLD ? deferred : content;
+  return <PreviewBody directory={getFileDirectory(file.abs)} content={text} rootDir={rootDir} onOpenFile={onOpenFile} assets={assets} />;
+}
+
+const PreviewBody = memo(function PreviewBody({ directory: markdownDirectory, content, rootDir, onOpenFile, assets }:
+  Pick<ViewerProps, "content" | "rootDir" | "onOpenFile" | "assets"> & { directory: string }) {
   const pending = useMemo(() => new Map(assets?.map(asset => [`assets/${asset.name}`, asset])), [assets]);
 
   const frontmatter = useMemo(
     () => splitMarkdownMetadata(content),
     [content],
   );
-  const preview = useMemo(() => preparePreview(content, frontmatter.body), [content, frontmatter]);
+  const sections = useMemo(() => previewSections(content, frontmatter.body), [content, frontmatter]);
+  const preview = useMemo(() => sections.length ? null : preparePreview(content, frontmatter.body), [sections, content, frontmatter]);
 
   const components = useMemo<Components>(() => ({
     code({ className, children, ...props }) {
@@ -79,7 +89,7 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile, assets }: ViewerP
       delete props.node;
       if (!href) return <a {...props}>{children}</a>;
       if (href.startsWith("#")) {
-        return <a href={href} {...props} onClick={jumpToMarkdownFragment}>{children}</a>;
+        return <a href={href} {...props} onClick={event => jumpToMarkdownFragment(event, revealFragment)}>{children}</a>;
       }
       const attachment = pending.get(href.replace(/^\.\//, ""));
       if (attachment) return <PendingAsset asset={attachment}>{children}</PendingAsset>;
@@ -116,18 +126,18 @@ function MarkdownPreview({ file, content, rootDir, onOpenFile, assets }: ViewerP
     <div className="md-preview-column">
       <div className="markdown-body markdown-file-preview">
         {frontmatter?.data && <FrontmatterCard data={frontmatter.data} />}
-        <ReactMarkdown
+        {preview ? <ReactMarkdown
           remarkPlugins={markdownPreviewRemarkPlugins}
           rehypePlugins={preview.plugins}
           urlTransform={markdownUrlTransform}
           components={components}
         >
           {preview.text}
-        </ReactMarkdown>
+        </ReactMarkdown> : <SectionedPreview sections={sections} components={components} />}
       </div>
     </div>
   );
-}
+});
 
 function SourceEditor(props: ViewerProps) {
   const { content, editable, file, locale, wrapLines = true } = props;

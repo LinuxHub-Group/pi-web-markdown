@@ -131,6 +131,23 @@ test('editor changes only soft wrapping in source and split, retaining the nativ
   }
 });
 
+test('long preview and split mount only the first group, preserving inert text and the entire draft', () => {
+  const block = '## Register\n\n```c\n' + 'read_adc();\n'.repeat(30) + '```\n\n| C | D |\n|---|---|\n| A | B |\n\n';
+  const content = '# First\n\n[End](#end)\n\n' + block.repeat(400) + '<a id="end"></a>\n\n<script>bad()</script>\n\nTIM1_CCR4';
+  for (const mode of ['preview', 'split']) {
+    const html = render(content, { name: 'mixed.md', kind: 'markdown', mode, editable: true });
+    assert.match(html, /<h1 data-source-line="1">First<\/h1>/);
+    assert.match(html, /href="#user-content-end"/);
+    assert.match(html, /data-preview-pending/);
+    assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+    assert.doesNotMatch(html, /<script/);
+    const tables = html.match(/<table/g)?.length;
+    assert.ok(tables > 0 && tables < 10);
+    assert.equal(html.match(/TIM1_CCR4/g).length, mode === 'preview' ? 1 : 2);
+    assert.equal(html.includes('<textarea'), mode === 'split');
+  }
+});
+
 test('compatible Markdown always previews; editable .md retains source, split and preview', () => {
   const markdown = { kind: 'markdown', language: 'markdown' };
   for (const ext of ['markdown', 'mdown', 'mkd', 'mdx']) {

@@ -1,7 +1,9 @@
 import type { Nodes } from "mdast";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
-import { markdownPreviewRemarkPlugins, preparePreview } from "./markdown.ts";
+import { markdownPreviewRemarkPlugins, preparePreview, preparePreviewSection } from "./markdown.ts";
+import { splitMarkdownBlocks } from "./markdown-blocks.ts";
+import { lineBreaks, SECTION_THRESHOLD } from "./preview-sections.ts";
 
 export interface Heading {
   depth: number;
@@ -20,7 +22,26 @@ function headingText(node: Nodes): string {
 
 /** Match preview parsing, then translate math expansions and metadata back to original source lines. */
 export function readHeadings(source: string, body: string): Heading[] {
-  const { text, sourceLine } = preparePreview(source, body);
+  if (body.length < SECTION_THRESHOLD) return parseHeadings(preparePreview(source, body));
+
+  // Do not create a document-sized table/code AST just to open the outline.
+  // Only unformatted ATX headings take the fast path. Parse ambiguous blocks
+  // (including setext, nested headings and fenced examples) with the usual parser.
+  const headings: Heading[] = [];
+  let offset = lineBreaks(source.slice(0, source.length - body.length));
+  for (const block of splitMarkdownBlocks(body)) {
+    const simple = /^ {0,3}(#{1,6})[ \t]+([\p{L}\p{N}\p{M} .:：、，-]+)$/u.exec(block.trimEnd());
+    if (simple && simple[2].trim()) {
+      headings.push({ depth: simple[1].length, line: offset + 1, text: simple[2].trim().replace(/\s+/g, " ") });
+    } else if (/(?:^|[> \t-])#{1,6}(?:[ \t]|$)|^[> \t]*(?:=+|-+)[ \t]*$/m.test(block)) {
+      for (const heading of parseHeadings(preparePreviewSection(block, offset))) headings.push(heading);
+    }
+    offset += lineBreaks(block);
+  }
+  return headings;
+}
+
+function parseHeadings({ text, sourceLine }: ReturnType<typeof preparePreview>) {
   const headings: Heading[] = [];
   function visit(node: Nodes) {
     if (node.type === "heading" && node.position) {
