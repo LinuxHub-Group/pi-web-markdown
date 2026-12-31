@@ -6,8 +6,8 @@
   background: var(--bg-panel);
 }
 
-.md-quick-outline { flex-shrink: 0; }
-.md-quick-outline [aria-expanded="true"] { background: var(--bg-selected); }
+.md-quick-outline, .md-file-switcher { flex-shrink: 0; }
+:is(.md-quick-outline, .md-file-switcher) [aria-expanded="true"] { background: var(--bg-selected); }
 .md-quick-panel {
   position: absolute;
   z-index: 20;
@@ -19,9 +19,40 @@
   background: var(--bg-panel);
   box-shadow: 0 8px 24px rgba(0, 0, 0, .16);
 }
-.md-quick-panel .md-outline {
+.md-quick-panel .md-outline, .md-tab-list {
   max-height: min(60vh, 480px);
   overscroll-behavior: contain;
+}
+
+.md-quick-panel.md-tab-list {
+  left: min(calc(var(--md-control) + 12px), max(8px, 100% - 388px));
+  right: auto;
+  width: min(380px, 100% - 16px);
+  padding: 4px;
+  overflow-y: auto;
+  scroll-padding-block: 4px;
+}
+
+.md-tab-choice {
+  width: 100%;
+  gap: 8px;
+  padding: 6px 10px;
+  text-align: start;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.md-tab-choice > svg { flex: none; }
+.md-tab-info { display: grid; flex: 1; min-width: 0; }
+.md-tab-directory {
+  /* Clip the start of long paths so sibling directories stay distinguishable. */
+  direction: rtl;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  font-size: 12px;
 }
 
 .md-outline-item {

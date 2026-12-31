@@ -18,6 +18,7 @@ import { DeleteDialog } from "@/components/DeleteDialog";
 import { EntryDialog } from "@/components/EntryDialog";
 import { FilePanel } from "@/components/FilePanel";
 import { OpenFiles, type OpenFileItem, type TabStatus } from "@/components/OpenFiles";
+import { FileSwitcher } from "@/components/FileSwitcher";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
 import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
@@ -1147,7 +1148,7 @@ export function App() {
           }
         }}>
         {panel === "files" && <div className="md-sidebar-header">
-          <span className="md-files-title">{label(locale, "md.explorer")}</span>
+          <span className="md-files-title">{label(locale, "md.files")}</span>
           <button type="button" ref={searchButton} className="md-icon-btn" onClick={browseFiles}
             title={label(locale, "md.searchFiles")} aria-label={label(locale, "md.searchFiles")}>
             <WorkspaceIcon name="search" />
@@ -1240,24 +1241,18 @@ export function App() {
             <p className="md-tree-note" role="status">{label(locale, "md.noMatches")}</p>
           )}
           {openFileItems.length > 0 && (
-            <section className="md-side-section md-open-section">
-              <div className="md-side-section-head">
-                <span className="md-side-section-title">{label(locale, "md.openFiles")}</span>
-                <span className="md-side-section-count">{openFileItems.length}</span>
-              </div>
-              <OpenFiles
-                files={openFileItems}
-                activeKey={activeKey}
-                onActivate={key => { setDrawerOpen(false); activateTab(key); }}
-                onClose={closeTab}
-                onSave={(key) => void saveTab(key)}
-                locale={locale}
-              />
-            </section>
+            <OpenFiles
+              files={openFileItems}
+              activeKey={activeKey}
+              onActivate={key => { setDrawerOpen(false); activateTab(key); }}
+              onClose={closeTab}
+              onSave={(key) => void saveTab(key)}
+              locale={locale}
+            />
           )}
           {folderOpen && (
             <section
-              className="md-side-section md-folder-section"
+              className="md-side-section md-folder-section" aria-label={label(locale, "md.folderSection")}
               onContextMenu={(event) => {
                 event.preventDefault();
                 openTreeMenu({ type: "root", blank: true }, event.clientX, event.clientY);
@@ -1335,17 +1330,7 @@ export function App() {
               <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>
-          {(["back", "forward"] as const).map(direction => {
-            const back = direction === "back";
-            const title = label(locale, `md.${direction}`);
-            return <button key={direction} type="button" className="md-icon-btn" aria-label={title}
-              title={`${title} (Alt+${back ? "←" : "→"})`} disabled={back ? !reading.canBack : !reading.canForward}
-              onClick={reading[direction]}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d={back ? "M20 12H4m7-7-7 7 7 7" : "M4 12h16m-7-7 7 7-7 7"} />
-              </svg>
-            </button>;
-          })}
+          <FileSwitcher tabs={tabs} activeKey={activeKey} locale={locale} onActivate={activateTab} />
           <div className="md-topbar-path">
             {file ? (
               <>
@@ -1374,17 +1359,19 @@ export function App() {
           )}
           {file && <span className={`md-watch-dot${watchable && watching ? " is-live" : ""}`}
             role="img" aria-label={watchHint} title={watchHint} />}
-          <button type="button" className="md-icon-btn md-recovery-button" onClick={() => void showRecovery()} disabled={!rootDir}
-            title={label(locale, "md.recovery")} aria-label={label(locale, "md.recovery")}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5M12 7v5l3 2" />
-            </svg>
-          </button>
-          {activeTab && file && <NoteActions key={activeTab.id} locale={locale} tab={activeTab} mode={viewMode}
-            viewerRef={viewerRef} previewLabel={t("i18n.preview")} getHeadings={reading.getHeadings}
-            onJump={line => reading.jump(activeTab.abs, line)}
-            wrapLines={wrapLines} onWrap={() => updateTab(activeTab.key, tab => ({ ...tab, wrapLines: !wrapLines }))}
-            onMode={item => { setTemporaryMode(null); setMode(item); }} onSave={() => void saveTab(activeTab.key)} />}
+          <div className="md-topbar-tools">
+            <button type="button" className="md-icon-btn md-recovery-button" onClick={() => void showRecovery()} disabled={!rootDir}
+              title={label(locale, "md.recovery")} aria-label={label(locale, "md.recovery")}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5M12 7v5l3 2" />
+              </svg>
+            </button>
+            {activeTab && file && <NoteActions key={activeTab.id} locale={locale} tab={activeTab} mode={viewMode}
+              viewerRef={viewerRef} previewLabel={t("i18n.preview")} getHeadings={reading.getHeadings}
+              onJump={line => reading.jump(activeTab.abs, line)}
+              wrapLines={wrapLines} onWrap={() => updateTab(activeTab.key, tab => ({ ...tab, wrapLines: !wrapLines }))}
+              onMode={item => { setTemporaryMode(null); setMode(item); }} onSave={() => void saveTab(activeTab.key)} />}
+          </div>
         </header>
         {draftFailed && <div className="md-save-status" role="alert">{label(locale, "md.draftFailed")}</div>}
         {saveNotice && <div className="md-save-status" role="status">{saveNotice}</div>}

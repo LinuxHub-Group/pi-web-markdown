@@ -12,11 +12,13 @@ import { label } from '../src/lib/ui-labels.ts';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const vite = await createServer({
   root, configFile: false, resolve: { alias: { '@': `${root}src` } },
-  server: { middlewareMode: true, watch: null, hmr: false }, optimizeDeps: { noDiscovery: true },
+  server: { middlewareMode: true, watch: null, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
 const { NoteActions } = await vite.ssrLoadModule('/src/components/NoteActions.tsx');
 const { FilePanel } = await vite.ssrLoadModule('/src/components/FilePanel.tsx');
+const { OpenFiles } = await vite.ssrLoadModule('/src/components/OpenFiles.tsx');
+const { FileSwitcher, OpenTabList } = await vite.ssrLoadModule('/src/components/FileSwitcher.tsx');
 const { EmptyWorkspace } = await vite.ssrLoadModule('/src/components/WorkspaceActions.tsx');
 const { Outline } = await vite.ssrLoadModule('/src/components/Outline.tsx');
 const { SearchField, SearchPanel } = await vite.ssrLoadModule('/src/components/SearchPanel.tsx');
@@ -34,6 +36,24 @@ function render(tab, preferred = 'split') {
   }));
 }
 const saveButton = html => html.match(/<button [^>]*class="md-save-button[^>]*>/)?.[0];
+const wrapButton = html => html.match(/<button [^>]*md-wrap-toggle[^>]*>/)?.[0];
+
+test('toolbar: outline, wrap, view modes and icon-only save keep their slots across modes and save states', () => {
+  for (const tab of [original, edited, saving, saved]) {
+    for (const mode of ['preview', 'source', 'split']) {
+      const html = render(tab, mode);
+      const buttons = html.match(/<button [^>]*>/g);
+      assert.equal(buttons.length, 6);
+      assert.match(buttons[0], /aria-label="文档大纲".*disabled/);
+      assert.equal(buttons[1], wrapButton(html));
+      assert.equal(buttons[1].includes('disabled'), mode === 'preview');
+      assert.deepEqual(buttons.slice(2, 5).map(button => button.match(/aria-label="([^"]+)"/)[1]), ['预览', '源码', '分栏']);
+      assert.equal(buttons[5], saveButton(html));
+      assert.equal(buttons[5].includes('disabled'), tab !== edited);
+      assert.match(html, /class="md-save-button[^>]*><svg .*?<\/svg><\/button>/);
+    }
+  }
+});
 
 test('toolbar: all three modes stay available, save is discoverable without opening the sidebar', () => {
   for (const [mode, title] of [['preview', '预览'], ['source', '源码'], ['split', '分栏']]) {
@@ -42,14 +62,12 @@ test('toolbar: all three modes stay available, save is discoverable without open
     assert.equal(html.match(/class="file-viewer-mode-button"/g).length, 3);
     assert.match(saveButton(html), /aria-label="保存"/);
     assert.doesNotMatch(saveButton(html), /disabled/);
-    assert.equal(html.includes('md-wrap-toggle'), mode !== 'preview');
+    assert.match(wrapButton(html), new RegExp(`aria-pressed="${mode !== 'preview'}"`));
   }
-  assert.equal(saveButton(render(original, 'preview')), undefined);
-  assert.match(saveButton(render(original)), /disabled/);
 });
 
 test('toolbar: saving, saved, conflict and new typing have distinct states and never rebase a later draft', () => {
-  assert.match(saveButton(render(saving)), /disabled.*保存中/);
+  assert.match(saveButton(render(saving)), /disabled.*保存中.*aria-busy="true"/);
   assert.match(saveButton(render(saved)), /disabled.*已保存/);
   assert.equal(canSaveTab(saved), false);
   const more = savedTab(editTab(saving, 'C'), 'B', result);
@@ -75,7 +93,8 @@ test('toolbar: read-only reasons are localized; code can wrap but cannot change 
     const html = render(tab);
     assert.ok(html.includes(label('zh-CN', key)));
     assert.equal(html.match(/class="file-viewer-mode-button" disabled/g).length, 3);
-    assert.equal(saveButton(html), undefined);
+    assert.match(saveButton(html), /disabled/);
+    assert.match(wrapButton(html), /disabled/);
     assert.equal(canSaveTab(tab), false);
     assert.equal(tab.draft, 'B');
   }
@@ -83,7 +102,9 @@ test('toolbar: read-only reasons are localized; code can wrap but cannot change 
   const code = { ...original, file: { ...file, name: 'code.c', abs: '/notes/code.c', editable: false, kind: 'text' } };
   assert.match(render(code), /md-wrap-toggle[^>]+aria-pressed="false"/);
   assert.match(render({ ...code, wrapLines: true }), /md-wrap-toggle[^>]+aria-pressed="true"/);
-  assert.doesNotMatch(render({ ...code, file: { ...code.file, content: 'x'.repeat(512 * 1024 + 1) } }), /md-wrap-toggle/);
+  assert.doesNotMatch(wrapButton(render(code)), /disabled/);
+  assert.match(saveButton(render(code)), /disabled/);
+  assert.match(wrapButton(render({ ...code, file: { ...code.file, content: 'x'.repeat(512 * 1024 + 1) } })), /disabled/);
 });
 
 test('toolbar: a note over the editor limit shows the size reason and locks all three modes', () => {
@@ -93,7 +114,7 @@ test('toolbar: a note over the editor limit shows the size reason and locks all 
   const html = render({ ...original, file: big }, 'split');
   assert.ok(html.includes(label('zh-CN', key)));
   assert.equal(html.match(/class="file-viewer-mode-button" disabled/g).length, 3);
-  assert.equal(saveButton(html), undefined);
+  assert.match(saveButton(html), /disabled/);
 });
 
 test('wrap defaults follow file names; manual choices survive a refresh and never enter a draft', () => {
@@ -113,9 +134,12 @@ test('desktop sidebar starts with one Files toolbar, without an outline or perma
   try {
     globalThis.window = { __PI_MD_DESKTOP__: true, location: { search: '' }, matchMedia: () => ({ matches: false }) };
     const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(App)));
+    const topbar = html.split('<header class="md-topbar">')[1].split('</header>')[0];
+    assert.match(topbar, /aria-label="Switch file" disabled/);
+    assert.doesNotMatch(topbar, /aria-label="(?:Back|Forward)"/);
     const sidebar = html.split('</aside>')[0];
     const header = sidebar.split('class="md-sidebar-header">')[1].split('</div>')[0];
-    assert.match(header, /class="md-files-title">Explorer<\/span>/);
+    assert.match(header, /class="md-files-title">Files<\/span>/);
     assert.deepEqual(Array.from(header.matchAll(/aria-label="([^"]+)"/g), match => match[1]),
       ['Search files', 'Open file', 'Open folder', 'Refresh files', 'Settings']);
     assert.doesNotMatch(sidebar, /Outline|type="search"|md-panel-tabs/);
@@ -124,6 +148,38 @@ test('desktop sidebar starts with one Files toolbar, without an outline or perma
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
   }
+});
+
+test('switcher lists all open tabs in order, distinguishing duplicate names, drafts and the current tab', () => {
+  const tabs = [
+    { ...original, key: 'a' },
+    { ...edited, key: 'b', id: 'other', abs: '/external/A.md', file: { ...file, abs: '/external/A.md' } },
+    { ...original, key: 'c', id: 'pending', abs: '/notes/pending.md', file: null, loading: true },
+  ];
+  for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru']) {
+    const props = { locale, tabs, activeKey: 'b', onActivate() {} };
+    const trigger = renderToStaticMarkup(createElement(FileSwitcher, props));
+    assert.notEqual(label(locale, 'md.switchFile'), 'md.switchFile');
+    assert.ok(trigger.includes(`aria-label="${label(locale, 'md.switchFile')}"`));
+    assert.doesNotMatch(trigger, /disabled|role="dialog"/);
+    const html = renderToStaticMarkup(createElement(OpenTabList, { ...props, id: 'list' }));
+    const rows = html.match(/<button .*?<\/button>/g);
+    assert.equal(rows.length, 3);
+    assert.match(rows[0], />A\.md<.*>\/notes</);
+    assert.match(rows[1], /aria-current="true".*>A\.md<.*>\/external</);
+    assert.ok(rows[1].includes(`aria-label="${label(locale, 'md.unsaved')}"`));
+    assert.match(rows[2], />pending\.md</);
+    assert.doesNotMatch(rows[0] + rows[2], /aria-current|md-dirty-dot/);
+  }
+});
+
+test('loose files start directly with the file row and keep an accessible group name', () => {
+  const html = renderToStaticMarkup(createElement(OpenFiles, {
+    locale: 'en', activeKey: 'A', files: [{ key: 'A', name: 'A.md', abs: '/notes/A.md', dirty: false, canSave: false }],
+  }));
+  assert.match(html, /^<section class="md-side-section md-open-section" aria-label="Open Files"><div class="md-tree-row /);
+  assert.match(html, /aria-current="true".*>A\.md<\/span>/);
+  assert.doesNotMatch(html, /md-side-section-head|md-side-section-count|>Open Files</);
 });
 
 test('file menu: direct actions on folder and file rows, native absolute paths and portable relative paths', () => {

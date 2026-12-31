@@ -3,7 +3,6 @@
 
 const LABELS: Record<string, Record<string, string>> = {
   "md.files": { "zh-CN": "文件", "zh-TW": "檔案", en: "Files", ko: "파일", ru: "Файлы" },
-  "md.explorer": { "zh-CN": "Explorer", "zh-TW": "Explorer", en: "Explorer", ko: "Explorer", ru: "Explorer" },
   "md.fullText": { "zh-CN": "全文搜索", "zh-TW": "全文搜尋", en: "Full-text search", ko: "전체 검색", ru: "Поиск по тексту" },
   "md.fullTextShort": { "zh-CN": "全文", "zh-TW": "全文", en: "Text", ko: "전체", ru: "Текст" },
   "md.searchFiles": { "zh-CN": "搜索文件", "zh-TW": "搜尋檔案", en: "Search files", ko: "파일 검색", ru: "Поиск файлов" },
@@ -35,8 +34,7 @@ const LABELS: Record<string, Record<string, string>> = {
   "md.pickFileHint": { "zh-CN": "Markdown、代码、图片、PDF 都能直接打开", "zh-TW": "Markdown、程式碼、圖片、PDF 都能直接開啟", en: "Markdown, code, images and PDFs open right here", ko: "Markdown, 코드, 이미지, PDF를 바로 열 수 있습니다", ru: "Markdown, код, изображения и PDF открываются здесь" },
   "md.lines": { "zh-CN": "行", "zh-TW": "行", en: "lines", ko: "줄", ru: "строк" },
   "md.outline": { "zh-CN": "文档大纲", "zh-TW": "文件大綱", en: "Outline", ko: "문서 개요", ru: "Структура документа" },
-  "md.back": { "zh-CN": "后退", "zh-TW": "上一頁", en: "Back", ko: "뒤로", ru: "Назад" },
-  "md.forward": { "zh-CN": "前进", "zh-TW": "下一頁", en: "Forward", ko: "앞으로", ru: "Вперёд" },
+  "md.switchFile": { "zh-CN": "切换文件", "zh-TW": "切換檔案", en: "Switch file", ko: "파일 전환", ru: "Переключить файл" },
   "md.fileGone": { "zh-CN": "文件已被移动或删除", "zh-TW": "檔案已被移動或刪除", en: "The file was moved or deleted", ko: "파일이 이동되었거나 삭제되었습니다", ru: "Файл перемещён или удалён" },
   "md.tooLarge": { "zh-CN": "文件过大，无法在这里预览", "zh-TW": "檔案過大，無法在這裡預覽", en: "File too large to preview here", ko: "파일이 너무 커서 미리 볼 수 없습니다", ru: "Файл слишком велик для предпросмотра" },
   "md.loadFailed": { "zh-CN": "无法载入文件", "zh-TW": "無法載入檔案", en: "Could not load the file", ko: "파일을 불러올 수 없습니다", ru: "Не удалось загрузить файл" },

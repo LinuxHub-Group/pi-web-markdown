@@ -17,13 +17,19 @@ interface QuickOutlineProps {
 
 // Checking the already rendered headings avoids parsing long notes a second
 // time. Use cached source locations for sectioned previews and the open menu.
-function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode }: QuickOutlineProps) {
+function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode, enabled }: QuickOutlineProps & { enabled: boolean }) {
   const [available, setAvailable] = useState(false);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const id = useId();
+  const expanded = enabled && available && open;
   useEffect(() => {
+    if (!enabled) {
+      setAvailable(false);
+      setOpen(false);
+      return;
+    }
     const refresh = () => {
       const rendered = viewerRef.current?.querySelectorAll(".markdown-file-preview :is(h1,h2,h3,h4,h5,h6)[data-source-line]");
       const visible = !!rendered && (rendered.length >= 3 ||
@@ -34,10 +40,10 @@ function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode }: QuickOut
     if (mode === "preview") { refresh(); return; }
     const timer = window.setTimeout(refresh, 350);
     return () => window.clearTimeout(timer);
-  }, [viewerRef, getHeadings, mode]);
+  }, [viewerRef, getHeadings, mode, enabled]);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!expanded) return;
     root.current?.querySelector<HTMLButtonElement>(".md-outline-item")?.focus({ preventScroll: true });
     const outside = (event: Event) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
@@ -48,9 +54,8 @@ function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode }: QuickOut
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
     };
-  }, [open]);
+  }, [expanded]);
 
-  if (!available) return null;
   const title = label(locale, "md.outline");
   const close = () => {
     setOpen(false);
@@ -59,13 +64,13 @@ function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode }: QuickOut
   return (
     <div className="md-quick-outline" ref={root}>
       <button type="button" className="md-icon-btn" ref={button} aria-label={title} title={title}
-        aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined}
+        disabled={!enabled || !available} aria-expanded={expanded} aria-haspopup="dialog" aria-controls={expanded ? id : undefined}
         onClick={() => setOpen(!open)}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
           <path d="M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13" />
         </svg>
       </button>
-      {open && <div className="md-quick-panel" role="dialog" aria-label={title} id={id}
+      {expanded && <div className="md-quick-panel" role="dialog" aria-label={title} id={id}
         onKeyDown={event => {
           if (event.key === "Escape") { event.preventDefault(); close(); return; }
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -96,23 +101,21 @@ export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap
   const editable = editableNote(file);
   const hint = editable ? undefined : label(locale, readOnlyMessage(file));
   const wrap = label(locale, "md.wrap");
-  const canWrap = file.kind === "text" ? !needsSafeWrap(tab.draft ?? file.content ?? "") : editable && mode !== "preview";
-  const saved = tab.saveFeedback?.saved && tab.draft === null;
+  const canWrap = file.kind === "text" ? !needsSafeWrap(tab.draft?.toString() ?? file.content ?? "") : editable && mode !== "preview";
+  const saved = !saving && tab.saveFeedback?.saved && tab.draft === null;
   const saveLabel = label(locale, saving ? "md.saving" : saved ? "md.saved" : "md.save");
-  const saveTitle = conflict ? label(locale, "md.saveBlocked") : `${label(locale, "md.saveFile")} (Ctrl+S)`;
+  const saveTitle = conflict ? label(locale, "md.saveBlocked")
+    : hint ?? (saving || saved ? saveLabel : `${label(locale, "md.saveFile")} (Ctrl+S)`);
   return (
     <>
-      {file.kind === "markdown" && mode !== "source" && (
-        <QuickOutline locale={locale} viewerRef={viewerRef} getHeadings={getHeadings} mode={mode} onJump={onJump} />
-      )}
-      {canWrap && (
-        <button type="button" className="md-icon-btn md-wrap-toggle" title={wrap} aria-pressed={wrapLines}
-          aria-label={wrap} onClick={onWrap}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3 5h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 18h5" />
-          </svg>
-        </button>
-      )}
+      <QuickOutline locale={locale} viewerRef={viewerRef} getHeadings={getHeadings} mode={mode} onJump={onJump}
+        enabled={file.kind === "markdown" && mode !== "source"} />
+      <button type="button" className="md-icon-btn md-wrap-toggle" title={wrap} aria-pressed={canWrap && wrapLines}
+        aria-label={wrap} disabled={!canWrap} onClick={onWrap}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 5h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 18h5" />
+        </svg>
+      </button>
       <div className="file-viewer-mode-switch" role="group" aria-label={label(locale, "md.viewMode")} title={hint}>
         {(["preview", "source", "split"] as const).map(item => {
           const name = item === "preview" ? previewLabel : label(locale, item === "source" ? "md.sourceMode" : "md.splitMode");
@@ -124,18 +127,15 @@ export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap
           </button>;
         })}
       </div>
-      {editable && (mode !== "preview" || tab.draft !== null || saving || saved) && (
-        <span title={saveTitle} className="md-save-slot">
-          <button type="button" className={`md-save-button${saved ? " is-saved" : ""}`} disabled={!canSaveTab(tab)}
-            aria-label={saveLabel} aria-live="polite" aria-keyshortcuts="Control+s Meta+s" onClick={onSave}
-            onMouseDown={event => event.preventDefault()}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-              <path d={saved ? "M4 12l5 5L20 6" : "M4 3h12l5 5v13H3V3zM7 3v6h9V3M7 21v-8h10v8"} />
-            </svg>
-            <span>{saveLabel}</span>
-          </button>
-        </span>
-      )}
+      <span title={saveTitle} className="md-save-slot">
+        <button type="button" className={`md-save-button${saved ? " is-saved" : ""}`} disabled={!canSaveTab(tab)}
+          aria-label={saveLabel} aria-live="polite" aria-busy={!!saving} aria-keyshortcuts="Control+s Meta+s" onClick={onSave}
+          onMouseDown={event => event.preventDefault()}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+            <path d={saving ? "M21 12a9 9 0 1 1-9-9" : saved ? "M4 12l5 5L20 6" : "M4 3h12l5 5v13H3V3zM7 3v6h9V3M7 21v-8h10v8"} />
+          </svg>
+        </button>
+      </span>
     </>
   );
 }

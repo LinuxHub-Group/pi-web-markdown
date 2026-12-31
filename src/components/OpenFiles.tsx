@@ -117,7 +117,7 @@ interface OpenFilesProps {
  */
 export function OpenFiles({ files, activeKey, onActivate, onClose, onSave, locale }: OpenFilesProps) {
   return (
-    <div className="md-open-list">
+    <section className="md-side-section md-open-section" aria-label={label(locale, "md.openFiles")}>
       {files.map((item) => {
         const active = activeKey === item.key;
         return (
@@ -141,6 +141,6 @@ export function OpenFiles({ files, activeKey, onActivate, onClose, onSave, local
           </div>
         );
       })}
-    </div>
+    </section>
   );
 }

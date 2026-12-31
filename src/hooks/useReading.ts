@@ -97,10 +97,7 @@ export function useReading({ viewerRef, abs, root, content, mode, ready, openAbs
     try { return new ReadingHistory(window.localStorage.getItem(STORAGE_KEY)); }
     catch { return new ReadingHistory(); }
   });
-  const [flags, setFlags] = useState({ canBack: false, canForward: false });
   const sync = useCallback(() => {
-    const { canBack, canForward } = history;
-    setFlags(old => old.canBack === canBack && old.canForward === canForward ? old : { canBack, canForward });
     try { window.localStorage.setItem(STORAGE_KEY, history.serialize()); } catch { /* Session only. */ }
   }, [history]);
 
@@ -144,7 +141,6 @@ export function useReading({ viewerRef, abs, root, content, mode, ready, openAbs
   }, [abs, ready, content]);
 
   return {
-    ...flags,
     getHeadings: outline,
     back() { if (history.canBack) navigate(() => history.move("back")); },
     forward() { if (history.canForward) navigate(() => history.move("forward")); },
