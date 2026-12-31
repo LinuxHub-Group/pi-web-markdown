@@ -5,7 +5,7 @@ const LABELS: Record<string, Record<string, string>> = {
   "md.files": { "zh-CN": "文件", "zh-TW": "檔案", en: "Files", ko: "파일", ru: "Файлы" },
   "md.fullText": { "zh-CN": "全文搜索", "zh-TW": "全文搜尋", en: "Full-text search", ko: "전체 검색", ru: "Поиск по тексту" },
   "md.fullTextShort": { "zh-CN": "全文", "zh-TW": "全文", en: "Text", ko: "전체", ru: "Текст" },
-  "md.outlineShort": { "zh-CN": "大纲", "zh-TW": "大綱", en: "Outline", ko: "개요", ru: "План" },
+  "md.searchFiles": { "zh-CN": "搜索文件", "zh-TW": "搜尋檔案", en: "Search files", ko: "파일 검색", ru: "Поиск файлов" },
   "md.assetFolder": { "zh-CN": "请打开笔记所在的知识库再添加或保存附件", "zh-TW": "請開啟筆記所在的知識庫再新增或儲存附件", en: "Open the note’s library to add or save attachments", ko: "첨부 파일을 추가하거나 저장하려면 노트의 폴더를 여세요", ru: "Откройте библиотеку заметки, чтобы добавить или сохранить вложения" },
   "md.assetInvalid": { "zh-CN": "附件加载失败，仅支持 PNG、JPEG、GIF、WebP 和 PDF（共 16 MiB）", "zh-TW": "無法載入附件，僅支援 PNG、JPEG、GIF、WebP 和 PDF（共 16 MiB）", en: "Could not attach. Use PNG, JPEG, GIF, WebP or PDF (16 MiB total)", ko: "첨부 실패: PNG, JPEG, GIF, WebP, PDF만 가능 (총 16 MiB)", ru: "Ошибка вложения. Поддерживаются PNG, JPEG, GIF, WebP и PDF (до 16 МиБ)" },
   "md.assetLimit": { "zh-CN": "待保存附件最多 32 个，合计不超过 16 MiB", "zh-TW": "待儲存附件最多 32 個，合計不超過 16 MiB", en: "Up to 32 pending attachments, 16 MiB total", ko: "저장 대기 첨부 파일은 최대 32개, 총 16 MiB", ru: "До 32 несохранённых вложений, суммарно 16 МиБ" },

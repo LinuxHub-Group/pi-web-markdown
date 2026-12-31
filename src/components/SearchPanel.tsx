@@ -11,6 +11,7 @@ interface SearchProps {
   revision: number;
   initialQuery: string;
   onSelect: (path: string, line: number, query: string) => void;
+  onToggle: () => void;
   onClose: () => void;
 }
 
@@ -21,25 +22,29 @@ interface SearchResponse {
   truncated: boolean;
 }
 
-export function SearchField({ locale, active = false, onToggle, children }: {
+export function SearchField({ locale, active = false, onToggle, onClose, children }: {
   locale: string;
   active?: boolean;
   onToggle?: () => void;
+  onClose: () => void;
   children: ReactNode;
 }) {
   const title = label(locale, "md.fullText");
+  const close = label(locale, "md.close");
   return (
-    <div className="md-search-field">
-      <WorkspaceIcon name={active ? "search" : "filter"} />
-      {children}
-      {onToggle && <button type="button" className="md-search-scope" aria-pressed={active}
-        aria-label={title} aria-keyshortcuts={active ? "Escape" : "Control+Shift+f Meta+Shift+f"}
-        title={active ? `${label(locale, "md.close")} (Esc)` : `${title} (Ctrl+Shift+F)`} onClick={onToggle}>
-        {label(locale, "md.fullTextShort")}
-        {active && <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-          <path d="M3 3l10 10M3 13 13 3" />
-        </svg>}
-      </button>}
+    <div className="md-sidebar-header">
+      <div className="md-search-field">
+        <WorkspaceIcon name={active ? "search" : "filter"} />
+        {children}
+        {onToggle && <button type="button" className="md-search-scope" aria-pressed={active}
+          aria-label={title} aria-keyshortcuts={active ? "Escape" : "Control+Shift+f Meta+Shift+f"}
+          title={active ? `${label(locale, "md.searchFiles")} (Esc)` : `${title} (Ctrl+Shift+F)`} onClick={onToggle}>
+          {label(locale, "md.fullTextShort")}
+        </button>}
+      </div>
+      <button type="button" className="md-icon-btn" title={close} aria-label={close} onClick={onClose}>
+        <WorkspaceIcon name="close" />
+      </button>
     </div>
   );
 }
@@ -49,7 +54,7 @@ export function SearchPanel(props: SearchProps) {
   return <LibrarySearch key={props.root} {...props} />;
 }
 
-function LibrarySearch({ locale, root, revision, initialQuery, onSelect, onClose }: SearchProps) {
+function LibrarySearch({ locale, root, revision, initialQuery, onSelect, onToggle, onClose }: SearchProps) {
   const [query, setQuery] = useState(initialQuery);
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -61,7 +66,7 @@ function LibrarySearch({ locale, root, revision, initialQuery, onSelect, onClose
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onToggle();
         return;
       }
       const target = event.target;
@@ -83,17 +88,15 @@ function LibrarySearch({ locale, root, revision, initialQuery, onSelect, onClose
         }
       }
     }}>
-      <div className="md-search">
-        <SearchField locale={locale} active onToggle={onClose}>
-          <input
-            ref={input} autoFocus type="search" value={query} placeholder={title} aria-label={title}
-            spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
-            onChange={event => setQuery(event.target.value)}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
-          />
-        </SearchField>
-      </div>
+      <SearchField locale={locale} active onToggle={onToggle} onClose={onClose}>
+        <input
+          ref={input} autoFocus type="search" value={query} placeholder={title} aria-label={title}
+          spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
+          onChange={event => setQuery(event.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+        />
+      </SearchField>
       <div className="md-tree-scroll" ref={results}>
         {root && !composing && query.trim() && (
           <SearchResults key={`${revision}:${query}`} locale={locale} root={root} query={query} onSelect={onSelect} />

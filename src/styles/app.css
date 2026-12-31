@@ -48,7 +48,7 @@
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   height: var(--top-bar-height);
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
@@ -79,41 +79,18 @@
   outline-offset: -2px;
 }
 
-.md-panel-tabs {
-  display: flex;
-  align-self: stretch;
+.md-files-title {
+  flex: 1;
   min-width: 0;
-  gap: 2px;
-  margin-right: auto;
-}
-
-.md-panel-tabs button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-width: 0;
-  padding: 0 10px;
+  padding-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-muted);
-  background: transparent;
-  border: 0;
-  border-radius: 6px 6px 0 0;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.md-panel-tabs svg { flex: none; }
-.md-sidebar.is-drawer .md-panel-tabs button { padding-inline: 6px; }
-.md-sidebar.is-drawer .md-panel-tabs svg { display: none; }
-.md-panel-tabs button:enabled:hover { background: var(--bg-hover); }
-.md-panel-tabs button[aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--accent);
-  color: var(--accent);
+  font-size: 14px;
   font-weight: 600;
 }
 
-.md-panel-tabs button:disabled, .md-icon-btn:disabled {
+.md-icon-btn:disabled {
   opacity: .45;
   cursor: default;
 }
@@ -222,8 +199,8 @@
   background: var(--bg-selected);
 }
 
-@media (hover: hover) {
-  .md-tree-row:not(:hover):not(:focus-within) .md-row-menu { opacity: 0; pointer-events: none; }
+@media (hover: hover) and (pointer: fine) {
+  .md-tree-row:not(:hover):not(:has(:focus-visible)) .md-row-menu { opacity: 0; pointer-events: none; }
 }
 
 .md-menu-notice {
@@ -601,6 +578,8 @@
   padding: 2px 2px 2px 8px;
   user-select: none;
 }
+
+.md-folder-section > .md-side-section-head { min-height: 26px; }
 
 .md-side-section-title {
   flex: 1;
@@ -1266,8 +1245,10 @@
   .md-tree-row:has(.md-tab-save) { flex-wrap: wrap; }
   .md-tree-row:has(.md-tab-save) .md-tree-link { flex-basis: 100%; }
   .md-tree-row:has(.md-tab-save) .md-row-menu { margin-left: auto; }
-  .md-panel-tabs button { min-width: 44px; }
-  .md-panel-tabs svg, .md-start-action kbd { display: none; }
+  .md-sidebar-header { gap: 0; padding-inline: 4px; }
+  .md-sidebar-header .md-icon-btn { flex-shrink: 1; min-width: 32px; }
+  .md-files-title { flex: 1 0 auto; padding-left: 4px; }
+  .md-start-action kbd { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

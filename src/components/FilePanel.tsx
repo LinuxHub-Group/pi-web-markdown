@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { FolderIcon, getFileIcon } from "./FileIcons";
+import { WorkspaceIcon } from "./WorkspaceActions";
 import { TabActions, type TabStatus } from "./OpenFiles";
 import { label } from "@/lib/ui-labels";
 import type { TreeMenuTarget, TreeNode } from "@/types";
@@ -17,6 +18,7 @@ interface FilePanelProps {
   labels: { loading: string; emptyFolder: string; noMatches: string };
   /** Name of the open folder, rendered as the top row of the tree. */
   rootName: string;
+  onCreateRoot?: (kind: "create-file" | "create-dir") => void;
   /** Opened tabs that live inside this folder, keyed by path relative to the root. */
   openFiles: Record<string, TabStatus>;
   onClose: (path: string) => void;
@@ -59,7 +61,7 @@ function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
 }
 
 function RowMenu({ node, locale, open }: {
-  node: TreeNode; locale: string; open: FilePanelProps["onRowContextMenu"];
+  node: TreeNode | { type: "root"; name: string }; locale: string; open: FilePanelProps["onRowContextMenu"];
 }) {
   const title = label(locale, "md.moreActions");
   return (
@@ -67,7 +69,8 @@ function RowMenu({ node, locale, open }: {
       aria-haspopup="menu"
       onClick={event => {
         const { right, bottom } = event.currentTarget.getBoundingClientRect();
-        open({ type: node.type, path: node.path, name: node.name }, right, bottom);
+        open(node.type === "root" ? { type: "root", blank: false }
+          : { type: node.type, path: node.path, name: node.name }, right, bottom);
       }}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
         <circle cx="2.5" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13.5" cy="8" r="1.4" />
@@ -171,7 +174,7 @@ function TreeRows({
 
 export function FilePanel({
   entries, expanded, onToggle, activePath, onOpen, filter, loading, error, locale, labels, rootName, openFiles, onClose, onSave,
-  onRowContextMenu,
+  onRowContextMenu, onCreateRoot,
 }: FilePanelProps) {
   const query = filter.trim();
   const filtered = useMemo(() => (query ? filterTree(entries, query) : entries), [entries, query]);
@@ -232,6 +235,14 @@ export function FilePanel({
           <FolderIcon size={16} open={rootOpen} />
           <span className="md-tree-name is-dir">{rootName}</span>
         </button>
+        {onCreateRoot && (["menuNewFile", "menuNewFolder"] as const).map(action => {
+          const title = label(locale, `md.${action}`);
+          return <button key={action} type="button" className="md-row-menu" title={title} aria-label={title}
+            onClick={() => onCreateRoot(action === "menuNewFile" ? "create-file" : "create-dir")}>
+            <WorkspaceIcon name={action} />
+          </button>;
+        })}
+        <RowMenu node={{ type: "root", name: rootName }} locale={locale} open={onRowContextMenu} />
       </div>
       {body}
     </>

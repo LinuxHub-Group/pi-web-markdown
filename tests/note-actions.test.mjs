@@ -96,6 +96,26 @@ test('wrap defaults follow file names; manual choices survive a refresh and neve
   assert.equal(savedTab(chosen, 'B', result).wrapLines, false);
 });
 
+test('desktop sidebar starts with one Files toolbar, without an outline or permanent search field', async () => {
+  const { App } = await vite.ssrLoadModule('/src/App.tsx');
+  const { I18nProvider } = await vite.ssrLoadModule('/src/hooks/useI18n.tsx');
+  const previous = globalThis.window;
+  try {
+    globalThis.window = { __PI_MD_DESKTOP__: true, location: { search: '' }, matchMedia: () => ({ matches: false }) };
+    const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(App)));
+    const sidebar = html.split('</aside>')[0];
+    const header = sidebar.split('class="md-sidebar-header">')[1].split('</div>')[0];
+    assert.match(header, /class="md-files-title">Files<\/span>/);
+    assert.deepEqual(Array.from(header.matchAll(/aria-label="([^"]+)"/g), match => match[1]),
+      ['Search files', 'Open file', 'Open folder', 'Refresh files', 'Settings']);
+    assert.doesNotMatch(sidebar, /Outline|type="search"|md-panel-tabs/);
+    assert.match(sidebar, /class="md-side-section-title">Folder<\/span><\/div>/);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
 test('file menu: direct actions on folder and file rows, native absolute paths and portable relative paths', () => {
   const path = '电机 #1/FOC, rev.2.md';
   assert.equal(absoluteClipboardPath('C:/KB', path), 'C:\\KB\\电机 #1\\FOC, rev.2.md');
@@ -104,9 +124,12 @@ test('file menu: direct actions on folder and file rows, native absolute paths a
   assert.equal(absoluteClipboardPath('/notes', path), `/notes/${path}`);
   const html = renderToStaticMarkup(createElement(FilePanel, {
     entries: [{ type: 'dir', name: '电机 #1', path: '电机 #1', children: [{ type: 'file', name: 'FOC, rev.2.md', path }] }],
-    locale: 'zh-CN', rootName: 'KB', expanded: new Set(['电机 #1']), filter: '', openFiles: {},
+    locale: 'zh-CN', rootName: 'KB', expanded: new Set(['电机 #1']), filter: '', openFiles: {}, onCreateRoot() {},
   }));
-  assert.equal(html.match(/aria-haspopup="menu"/g).length, 2);
+  assert.equal(html.match(/aria-haspopup="menu"/g).length, 3);
+  const rootRow = html.split('</div>')[0];
+  assert.match(rootRow, /KB<\/span><\/button>.*aria-label="新建笔记".*aria-label="新建文件夹".*aria-label="更多操作: KB"/);
+  assert.equal(rootRow.match(/class="md-row-menu"/g).length, 3);
   assert.match(html, /更多操作: FOC, rev.2.md/);
   assert.doesNotMatch(html, /role="button"/);
   assert.match(html, /class="md-tree-link md-file-link"[^>]*>.*?FOC, rev.2.md<\/span><\/button><button [^>]*class="md-row-menu"/);
@@ -114,30 +137,31 @@ test('file menu: direct actions on folder and file rows, native absolute paths a
 
 test('file filter offers full-text search only for a library and seeds the current term', () => {
   const input = createElement('input', { type: 'search' });
-  const single = renderToStaticMarkup(createElement(SearchField, { locale: 'zh-CN' }, input));
-  assert.doesNotMatch(single, /<button/);
+  const single = renderToStaticMarkup(createElement(SearchField, { locale: 'zh-CN', onClose() {} }, input));
+  assert.doesNotMatch(single, /md-search-scope/);
+  assert.match(single, /aria-label="关闭"/);
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru']) {
-    const filter = renderToStaticMarkup(createElement(SearchField, { locale, onToggle() {} }, input));
+    const filter = renderToStaticMarkup(createElement(SearchField, { locale, onToggle() {}, onClose() {} }, input));
     const search = renderToStaticMarkup(createElement(SearchPanel, {
-      locale, root: '/notes', revision: 0, initialQuery: 'TIM1_CCR4', onClose() {}, onSelect() {},
+      locale, root: '/notes', revision: 0, initialQuery: 'TIM1_CCR4', onToggle() {}, onClose() {}, onSelect() {},
     }));
     assert.match(filter, /aria-pressed="false"/);
     assert.match(search, /aria-pressed="true"/);
     assert.match(search, /value="TIM1_CCR4"/);
     for (const html of [filter, search]) {
+      assert.equal(html.match(/class="md-sidebar-header"/g).length, 1);
+      assert.ok(html.includes(`aria-label="${label(locale, 'md.close')}"`));
       assert.ok(html.includes(`aria-label="${label(locale, 'md.fullText')}"`));
       assert.ok(html.includes(label(locale, 'md.fullTextShort')));
     }
   }
 });
 
-test('sidebar outline omits the duplicate header, but quick outline keeps its close button', () => {
-  const outline = embedded => renderToStaticMarkup(createElement(Outline, {
-    locale: 'zh-CN', embedded, headings: [{ line: 1, depth: 1, text: 'FOC' }],
+test('quick outline keeps its title, close button and heading links', () => {
+  const outline = renderToStaticMarkup(createElement(Outline, {
+    locale: 'zh-CN', headings: [{ line: 1, depth: 1, text: 'FOC' }],
   }));
-  assert.doesNotMatch(outline(true), /md-side-section-head/);
-  assert.match(outline(true), /FOC/);
-  assert.match(outline(false), /md-side-section-head.*aria-label="关闭"/);
+  assert.match(outline, /md-side-section-head.*文档大纲.*aria-label="关闭".*FOC/);
 });
 
 test('empty workspace only offers available actions, with localized labels even when icons stand alone', () => {

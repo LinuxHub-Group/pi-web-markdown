@@ -6,7 +6,6 @@ import { copyText } from "@/lib/clipboard";
 import { NoteActions } from "@/components/NoteActions";
 import { EmptyWorkspace, OpenActions, WorkspaceIcon } from "@/components/WorkspaceActions";
 import { assetPayload } from "@/lib/attachments";
-import { Outline } from "@/components/Outline";
 import { SearchField, SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
@@ -144,7 +143,7 @@ export function App() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded);
   const [filter, setFilter] = useState("");
-  const [panel, setPanel] = useState<"files" | "search" | "outline">("files");
+  const [panel, setPanel] = useState<"files" | "filter" | "search">("files");
   const [revision, setRevision] = useState(0);
 
   // File tree context menu and inline create / rename.
@@ -195,6 +194,7 @@ export function App() {
   const setSidebarOpen = narrow ? setDrawerOpen : setPinned;
   const sidebar = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
@@ -213,7 +213,7 @@ export function App() {
   const wasDrawerOpen = useRef(false);
   useLayoutEffect(() => {
     if (drawerOpen && !sidebar.current?.contains(document.activeElement)) {
-      sidebar.current?.querySelector<HTMLButtonElement>(".md-panel-tabs [aria-pressed=true]:enabled")?.focus();
+      (searchButton.current ?? sidebar.current?.querySelector("input"))?.focus();
     } else if (wasDrawerOpen.current && !drawerOpen) {
       sidebarToggle.current?.focus({ preventScroll: true });
     }
@@ -1061,11 +1061,16 @@ export function App() {
     return rootName ? `${rootName} / ${parent}` : parent;
   })();
 
-  const showOutline = panel === "outline" && file?.kind === "markdown";
   function browseFiles() {
-    setPanel("files");
+    setPanel("filter");
     setSidebarOpen(true);
     requestAnimationFrame(() => filterInput.current?.focus());
+  }
+
+  function closeSearch() {
+    setPanel("files");
+    setFilter("");
+    requestAnimationFrame(() => searchButton.current?.focus());
   }
 
   return (
@@ -1074,21 +1079,22 @@ export function App() {
       <aside id="md-sidebar" ref={sidebar} aria-label={label(locale, "md.files")}
         className={`md-sidebar${sidebarOpen ? "" : " is-hidden"}${drawerOpen ? " is-drawer" : ""}`}
         onKeyDown={event => {
-          if (event.key === "Escape" && drawerOpen && !event.defaultPrevented && !event.nativeEvent.isComposing && !ctxMenu) {
+          if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || ctxMenu) return;
+          if (panel === "filter") {
+            event.preventDefault();
+            closeSearch();
+          } else if (drawerOpen) {
             event.preventDefault();
             setDrawerOpen(false);
           }
         }}>
-        <div className="md-sidebar-header">
-          <nav className="md-panel-tabs">
-            <button type="button" aria-pressed={!showOutline} onClick={() => setPanel("files")}>
-              <WorkspaceIcon name="files" />{label(locale, "md.files")}
-            </button>
-            <button type="button" aria-pressed={showOutline} title={label(locale, "md.outline")}
-              disabled={file?.kind !== "markdown"} onClick={() => setPanel("outline")}>
-              <WorkspaceIcon name="outline" />{label(locale, "md.outlineShort")}
-            </button>
-          </nav>
+        {panel === "files" && <div className="md-sidebar-header">
+          <span className="md-files-title">{label(locale, "md.files")}</span>
+          <button type="button" ref={searchButton} className="md-icon-btn" onClick={browseFiles}
+            title={label(locale, "md.searchFiles")} aria-label={label(locale, "md.searchFiles")}>
+            <WorkspaceIcon name="search" />
+          </button>
+          {isDesktop && <OpenActions compact locale={locale} />}
           <button
             type="button"
             className="md-icon-btn"
@@ -1126,20 +1132,17 @@ export function App() {
               <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>}
-        </div>
+        </div>}
         {panel === "search" && folderOpen ? (
-          <SearchPanel root={rootDir} initialQuery={filter.trim()} locale={locale} revision={revision} onClose={browseFiles}
+          <SearchPanel root={rootDir} initialQuery={filter.trim()} locale={locale} revision={revision} onToggle={browseFiles} onClose={closeSearch}
             onSelect={(path, line, query) => {
               if (rootDirRef.current !== rootDir) return;
               setDrawerOpen(false);
               reading.jump(joinFilePath(rootDir, path), line, query);
             }} />
-        ) : showOutline ? (
-          <Outline embedded locale={locale} headings={reading.getHeadings()} onClose={browseFiles}
-            onSelect={line => { setDrawerOpen(false); reading.jump(activeTab?.abs ?? "", line); }} />
         ) : <>
-        <div className="md-search">
-          <SearchField locale={locale} onToggle={folderOpen ? () => setPanel("search") : undefined}>
+        {panel === "filter" && (
+          <SearchField locale={locale} onClose={closeSearch} onToggle={folderOpen ? () => setPanel("search") : undefined}>
             <input
               ref={filterInput}
               type="search"
@@ -1165,8 +1168,7 @@ export function App() {
               autoCapitalize="off"
             />
           </SearchField>
-          {isDesktop && <OpenActions compact locale={locale} />}
-        </div>
+        )}
         <div className="md-tree-scroll" onKeyDown={event => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -1174,7 +1176,7 @@ export function App() {
           const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(".md-tree-link"));
           const index = rows.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1);
           event.preventDefault();
-          if (index < 0) filterInput.current?.focus(); else rows[index]?.focus();
+          if (index < 0) (filterInput.current ?? searchButton.current)?.focus(); else rows[index]?.focus();
         }}>
           {!folderOpen && filterQuery && !openFileItems.length && (
             <p className="md-tree-note" role="status">{label(locale, "md.noMatches")}</p>
@@ -1205,13 +1207,6 @@ export function App() {
             >
               <div className="md-side-section-head">
                 <span className="md-side-section-title">{label(locale, "md.folderSection")}</span>
-                {(["menuNewFile", "menuNewFolder"] as const).map(action => {
-                  const title = label(locale, `md.${action}`);
-                  return <button key={action} type="button" className="md-icon-btn" title={title} aria-label={title}
-                    disabled={!rootDir} onClick={() => startCreate(action === "menuNewFile" ? "create-file" : "create-dir", "")}>
-                    <WorkspaceIcon name={action} />
-                  </button>;
-                })}
               </div>
               <FilePanel
                 entries={tree}
@@ -1224,6 +1219,7 @@ export function App() {
                 onClose={closeTreeFile}
                 onSave={saveTreeFile}
                 onRowContextMenu={openTreeMenu}
+                onCreateRoot={rootDir ? kind => startCreate(kind, "") : undefined}
                 filter={filter}
                 loading={treeLoading}
                 error={treeError}

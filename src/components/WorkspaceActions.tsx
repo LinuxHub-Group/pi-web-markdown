@@ -4,7 +4,7 @@ const paths = {
   notebook: "M5 3h13a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 3v18m4-13h4m-4 4h3",
   files: "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18",
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2 5.5 5 5",
-  outline: "M3 5h2m4 0h12M3 12h2m4 0h9M3 19h2m4 0h12",
+  close: "M6 6l12 12M18 6 6 18",
   filter: "M3 5h18M6 12h12m-9 7h6",
   openFile: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8m-8 4h5",
   openFolder: "M3 18V6a2 2 0 0 1 2-2h5l2 3h6a2 2 0 0 1 2 2M3 19l3-8h16l-3 9H4a1 1 0 0 1-1-1Z",
