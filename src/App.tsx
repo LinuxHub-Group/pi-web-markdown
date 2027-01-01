@@ -21,7 +21,8 @@ import { OpenFiles, tabStatus, type OpenFileItem, type TabStatus } from "@/compo
 import { FileSwitcher } from "@/components/FileSwitcher";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
-import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes, pathKey, trimTrailingSlash } from "@/lib/file-paths";
+import { WatchChanges } from "@/lib/watch-changes";
 import type { DeleteTarget, FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
 
 // Draft text changes on every editor transaction. The tree only needs to see
@@ -125,20 +126,6 @@ function actionError(locale: string, cause: unknown, fallbackKey: string): strin
   if (code === "not_found") return `${prefix}: ${label(locale, "md.notFound")}`;
   const detail = cause instanceof Error ? cause.message : String(cause);
   return `${prefix}: ${detail}`;
-}
-
-function trimTrailingSlash(filePath: string): string {
-  const normalized = normalizeFilePathSlashes(filePath);
-  if (normalized === "/" || /^[a-zA-Z]:\/$/.test(normalized)) return normalized;
-  return normalized.replace(/\/+$/, "");
-}
-
-/** Stable tab identity: absolute path in POSIX form, case-folded on Windows. */
-function pathKey(abs: string): string {
-  const normalized = trimTrailingSlash(abs);
-  return /^[a-zA-Z]:/.test(normalized) || normalized.startsWith("//")
-    ? normalized.toLowerCase()
-    : normalized;
 }
 
 /** Path of `abs` inside `rootDir`, or null when it lives elsewhere. */
@@ -879,19 +866,26 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Live refresh: the server watches the root; a change re-reads the tree and every open tab.
+  // Bound the flush interval even while an external writer is continuously active.
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
     const source = new EventSource("/api/watch");
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const onChange = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (folderOpenRef.current) void loadTree();
-        for (const tab of tabsRef.current) {
-          if (tab.file) void loadTab(tab.key, tab.abs, { silent: true });
+    let changes = new WatchChanges();
+    const onChange = (event?: MessageEvent) => {
+      changes.add(event?.data);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        const plan = changes.plan(rootDirRef.current);
+        changes = new WatchChanges();
+        if (folderOpenRef.current) {
+          if (plan.tree === null || plan.tree.length) void loadTree();
+          else if (plan.search) setRevision(value => value + 1);
         }
-      }, 250);
+        for (const tab of tabsRef.current) {
+          if (plan.affects(tab.key)) void loadTab(tab.key, tab.abs, { silent: true });
+        }
+      }, 150);
     };
     // A browser root switch closes the old stream; revalidate metadata and
     // reconcile missed disk events when EventSource reconnects.

@@ -475,7 +475,7 @@ fn walk_tree(abs: &Path, rel: &str, counter: &mut usize) -> Vec<TreeEntry> {
 
 #[derive(Clone, Debug)]
 enum WatchMsg {
-    Change(Vec<String>),
+    Change { paths: Vec<String>, structure: bool },
     Reset,
 }
 
@@ -570,12 +570,15 @@ impl ServerState {
         let root = self.root();
         let events = self.events.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<Vec<String>>();
+        let (tx, rx) = mpsc::channel::<(Vec<String>, bool)>();
 
         let root_for_cb = root.clone();
         let tx_for_cb = tx.clone();
         let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            let Ok(event) = result else {
+            use notify::{event::ModifyKind, EventKind};
+            let Some(event) = result.ok().filter(|e| !e.need_rescan()) else {
+                // No reliable path after native queue overflow. Reconcile everything.
+                let _ = tx_for_cb.send((vec![String::new()], true));
                 return;
             };
             if event.kind.is_access() {
@@ -602,7 +605,11 @@ impl ServerState {
                 changed.push(String::new());
             }
             if !changed.is_empty() {
-                let _ = tx_for_cb.send(changed);
+                // ReadDirectoryChangesW reports ordinary writes as Modify(Any).
+                let structure = !matches!(event.kind, EventKind::Modify(
+                    ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any
+                ));
+                let _ = tx_for_cb.send((changed, structure));
             }
         });
 
@@ -636,12 +643,12 @@ impl ServerState {
 }
 
 fn debounce_loop(
-    rx: mpsc::Receiver<Vec<String>>,
+    rx: mpsc::Receiver<(Vec<String>, bool)>,
     events: broadcast::Sender<WatchMsg>,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(AtomicOrdering::SeqCst) {
-        let first = match rx.recv_timeout(Duration::from_millis(250)) {
+        let (first, mut structure) = match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(paths) => paths,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -654,7 +661,12 @@ fn debounce_loop(
                 break;
             }
             match rx.recv_timeout(remaining) {
-                Ok(paths) => pending.extend(paths),
+                Ok((paths, structural)) => {
+                    structure |= structural;
+                    if pending.len() <= 1024 {
+                        pending.extend(paths);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -662,22 +674,31 @@ fn debounce_loop(
         if stop.load(AtomicOrdering::SeqCst) {
             return;
         }
-        let _ = events.send(WatchMsg::Change(pending.into_iter().collect()));
+        let paths = if pending.len() > 1024 || pending.contains("") {
+            Vec::new()
+        } else {
+            pending.into_iter().collect()
+        };
+        let _ = events.send(WatchMsg::Change { paths, structure });
     }
 }
 
-fn poll_loop(root: PathBuf, tx: mpsc::Sender<Vec<String>>, stop: Arc<AtomicBool>) {
-    let mut cache: HashMap<PathBuf, SystemTime> = HashMap::new();
+fn poll_loop(root: PathBuf, tx: mpsc::Sender<(Vec<String>, bool)>, stop: Arc<AtomicBool>) {
+    // Snapshot one pass instead of re-statting every cached file. Include folders
+    // so empty folders, additions and removals survive the polling fallback.
+    let mut cache: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
+    let mut initialized = false;
     loop {
         if stop.load(AtomicOrdering::SeqCst) {
             return;
         }
         let mut changed: Vec<String> = Vec::new();
+        let mut structure = false;
+        let mut next = HashMap::with_capacity(cache.len());
         let mut stack = vec![root.clone()];
-        let mut files = 0usize;
         while let Some(dir) = stack.pop() {
-            if files >= 5000 {
-                break;
+            if stop.load(AtomicOrdering::Relaxed) {
+                return;
             }
             let Ok(reader) = stdfs::read_dir(&dir) else {
                 continue;
@@ -690,43 +711,32 @@ fn poll_loop(root: PathBuf, tx: mpsc::Sender<Vec<String>>, stop: Arc<AtomicBool>
                 let Ok(file_type) = entry.file_type() else {
                     continue;
                 };
-                if file_type.is_dir() {
-                    if !SKIP_DIRS.contains(&name.as_str()) {
-                        stack.push(entry.path());
-                    }
-                    continue;
-                }
-                if !file_type.is_file() {
-                    continue;
-                }
-                files += 1;
                 let abs = entry.path();
-                let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+                let stamp = if file_type.is_dir() && !SKIP_DIRS.contains(&name.as_str()) {
+                    stack.push(abs.clone());
+                    None
+                } else if file_type.is_file() {
+                    let Ok(time) = entry.metadata().and_then(|meta| meta.modified()) else { continue };
+                    Some(time)
+                } else {
                     continue;
                 };
-                let key = abs.clone();
-                match cache.insert(key, modified) {
-                    Some(prev) if prev != modified => {
-                        if let Some(rel) = relative_posix(&root, &abs) {
-                            changed.push(rel);
-                        }
-                    }
-                    _ => {}
+                let previous = cache.remove(&abs);
+                if initialized && previous != Some(stamp) && changed.len() <= 1024 {
+                    structure |= previous.is_none_or(|old| old.is_some() != stamp.is_some());
+                    changed.push(relative_posix(&root, &abs).unwrap_or_default());
                 }
+                next.insert(abs, stamp);
             }
         }
-        cache.retain(|path, _| {
-            if path.exists() {
-                true
-            } else {
-                if let Some(rel) = relative_posix(&root, path) {
-                    changed.push(rel);
-                }
-                false
-            }
-        });
+        for path in cache.keys().take(1025) {
+            structure = true;
+            changed.push(relative_posix(&root, path).unwrap_or_default());
+        }
+        cache = next;
+        initialized = true;
         if !changed.is_empty() {
-            let _ = tx.send(changed);
+            let _ = tx.send((changed, structure));
         }
         let mut slept = 0u64;
         while slept < 1500 && !stop.load(AtomicOrdering::SeqCst) {
@@ -1629,21 +1639,13 @@ async fn api_watch(
     let receiver = state.events.subscribe();
     let initial = stream::once(async { Ok(Event::default().comment("connected")) });
     let updates = stream::unfold(receiver, |mut receiver| async move {
-        loop {
-            match receiver.recv().await {
-                Ok(WatchMsg::Change(paths)) => {
-                    let data = serde_json::to_string(&json!({ "paths": paths }))
-                        .unwrap_or_else(|_| "{\"paths\":[]}".to_string());
-                    return Some((
-                        Ok(Event::default().event("change").data(data)),
-                        receiver,
-                    ));
-                }
-                Ok(WatchMsg::Reset) => return None,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
+        // A lagged receiver might even have missed a root reset. Close the
+        // stream on any receive error to force the full reconnect handshake.
+        let Ok(WatchMsg::Change { paths, structure }) = receiver.recv().await else {
+            return None;
+        };
+        let data = json!({ "paths": paths, "structure": structure }).to_string();
+        Some((Ok(Event::default().event("change").data(data)), receiver))
     });
     Sse::new(initial.chain(updates)).keep_alive(
         KeepAlive::new()

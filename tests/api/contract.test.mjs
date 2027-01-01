@@ -474,12 +474,27 @@ test("watch: an external write produces an SSE change with a root-relative path"
   for await (const frame of events) {
     if (frame.startsWith(":")) continue;
     assert.match(frame, /^event: *change\r?\n/);
-    const { paths } = JSON.parse(frame.match(/^data: *(.*)$/m)[1]);
+    const { paths, structure } = JSON.parse(frame.match(/^data: *(.*)$/m)[1]);
+    assert.equal(typeof structure, 'boolean');
+    if (process.platform === 'linux') assert.equal(structure, false);
     assert.ok(Array.isArray(paths));
     assert.ok(paths.every(p => typeof p === "string" && !p.includes("\\")));
     if (paths.includes(note)) return;
   }
   assert.fail("SSE disconnected before the change");
+});
+
+test("watch: creating a file invalidates its parent directory", async t => {
+  const { root, http } = await fixture(t);
+  const events = await watch(t, http);
+  const path = '中文 目录/new.md';
+  await writeFile(join(root, path), 'new');
+  for await (const frame of events) {
+    if (frame.startsWith(':')) continue;
+    const event = JSON.parse(frame.match(/^data: *(.*)$/m)[1]);
+    if (event.paths.includes(path) && event.structure) return;
+  }
+  assert.fail('No structural change received');
 });
 
 test("host difference: token-protected root POST vs desktop set_root, closing the old SSE", async (t) => {

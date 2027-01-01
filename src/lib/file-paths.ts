@@ -5,6 +5,20 @@ export function normalizeFilePathSlashes(filePath: string): string {
   return filePath;
 }
 
+export function trimTrailingSlash(filePath: string): string {
+  const normalized = normalizeFilePathSlashes(filePath);
+  if (normalized === "/" || /^[a-zA-Z]:\/$/.test(normalized)) return normalized;
+  return normalized.replace(/\/+$/, "");
+}
+
+/** Stable tab identity: absolute path in POSIX form, case-folded on Windows. */
+export function pathKey(abs: string): string {
+  const normalized = trimTrailingSlash(abs);
+  return /^[a-zA-Z]:/.test(normalized) || normalized.startsWith("//")
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
 export function encodeFilePathForApi(filePath: string): string {
   const normalized = normalizeFilePathSlashes(filePath);
   const segments = normalized.split("/").filter(Boolean);
