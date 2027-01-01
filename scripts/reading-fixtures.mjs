@@ -12,7 +12,7 @@ async function sample(name, bytes, title, body) {
   const blocks = [header];
   let remaining = bytes - Buffer.byteLength(header + footer);
   for (let i = 1; ; i++) {
-    const section = `## ${title} ${i}\n\n${body}\n\n`;
+    const section = `## ${title} ${i}\n\n${typeof body === 'function' ? body(i) : body}\n\n`;
     const length = Buffer.byteLength(section);
     if (length > remaining) break;
     blocks.push(section);
@@ -29,3 +29,18 @@ await sample('03-mixed.md', 3 * 1024 ** 2, '寄存器和测量值', '```c\n' +
   'if (ready) {\n    samples[index++] = read_adc();\n}\n'.repeat(12) + '```\n\n' +
   '| 通道 | 寄存器 | 计数值 |\n| --- | --- | ---: |\n' +
   Array.from({ length: 16 }, (_, i) => `| CH${i} | ADC_DR | ${1024 + i} |`).join('\n'));
+
+// A lab notebook rather than a multi-MiB report: short comments, firmware
+// excerpts and dense tables of readings across a sweep of trigger offsets.
+await sample('04-mixed-100k.md', 100 * 1024, '采样窗口扫描', step => {
+  const offset = 100 + step * 5;
+  const rows = Array.from({ length: 16 }, (_, i) => {
+    const a = 2048 + (step * 13 + i * 7) % 31 - 15;
+    const b = 2048 + (step * 17 + i * 11) % 37 - 18;
+    return `| ${i + 1} | ${a} | ${b} | ${a - b} |`;
+  });
+  return `母线 **24 V**，PWM 频率 20 kHz。触发偏移调整到 ${offset} 个时钟周期，丢弃第一组读数。\n\n` +
+    '```c\n' + `TIM1->CCR4 = ${offset};\n` +
+    'wait_for_trigger();\nfor (size_t i = 0; i < 16; ++i) {\n    wait_for_trigger();\n    samples[i] = ADC12_COMMON->CDR;\n}\n```\n\n' +
+    '| 序号 | ADC1 | ADC2 | 差值 |\n| ---: | ---: | ---: | ---: |\n' + rows.join('\n');
+});

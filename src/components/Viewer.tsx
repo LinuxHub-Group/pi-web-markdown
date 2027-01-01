@@ -1,7 +1,8 @@
-import { memo, type MouseEvent, type ReactNode, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { VirtualEditor } from "./VirtualEditor";
 import { documentString, type DocumentText } from "@/lib/documents";
-import { previewSections, SECTION_THRESHOLD } from "@/lib/preview-sections";
+import { previewSections } from "@/lib/preview-sections";
+import { createPreviewQueue, previewDelay } from "@/lib/preview-queue";
 import { SectionedPreview } from "./SectionedPreview";
 import { revealFragment } from "@/lib/preview-window";
 import { useBlobUrl, type AttachmentProps } from "@/hooks/useAttachments";
@@ -21,7 +22,6 @@ import {
   preparePreview,
 } from "@/lib/markdown";
 import { isPlantUmlLang } from "@/lib/plantuml";
-import { LARGE_NOTE_THRESHOLD } from "@/lib/notes";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import type { FilePayload } from "@/types";
 import type { DraftAsset } from "@/lib/attachments";
@@ -59,18 +59,14 @@ function rawUrl(absPath: string): string {
 function MarkdownPreview({ file, content, rootDir, onOpenFile, assets, mode }: ViewerProps) {
   // Delay only the preview, never the editor, the dirty flag or a manual save.
   const [settled, setSettled] = useState(content);
-  const delay = mode === "split" && content.length > LARGE_NOTE_THRESHOLD && typeof content !== "string";
+  const [queue] = useState(() => createPreviewQueue(setSettled));
+  const delay = previewDelay(mode, content);
+  useLayoutEffect(() => queue.cancel, [queue]);
   useEffect(() => {
-    if (!delay) {
-      setSettled(content);
-      return;
-    }
-    const timer = window.setTimeout(() => setSettled(content), 300);
-    return () => window.clearTimeout(timer);
-  }, [content, delay]);
-  const deferred = useDeferredValue(delay ? settled : content);
-  const preview = mode === "split" && content.length >= SECTION_THRESHOLD ? deferred : content;
-  const text = documentString(preview);
+    if (content === settled) queue.cancel();
+    else queue.update(content, delay);
+  }, [content, delay, queue, settled]);
+  const text = documentString(delay ? settled : content);
   return <PreviewBody directory={getFileDirectory(file.abs)} content={text} rootDir={rootDir} onOpenFile={onOpenFile} assets={assets} />;
 }
 
@@ -163,7 +159,7 @@ export function Viewer(props: ViewerProps) {
     return (
       <div className="md-split">
         <div className="md-split-pane md-split-preview">
-          <MarkdownPreview {...props} />
+          <MarkdownPreview key={props.documentId} {...props} />
         </div>
         <div className="md-split-pane md-split-source">{editor}</div>
       </div>

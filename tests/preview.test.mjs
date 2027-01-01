@@ -3,8 +3,10 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from 'react-markdown';
+import { Text } from '@codemirror/state';
 import { preparePreview, preparePreviewSection, markdownPreviewRemarkPlugins, markdownUrlTransform } from '../src/lib/markdown.ts';
 import { previewSections } from '../src/lib/preview-sections.ts';
+import { createPreviewQueue, previewDelay } from '../src/lib/preview-queue.ts';
 import { splitMarkdownBlocks } from '../src/lib/markdown-blocks.ts';
 import { splitMarkdownMetadata } from '../src/lib/frontmatter.ts';
 import { readHeadings } from '../src/lib/reading.ts';
@@ -30,6 +32,62 @@ test('rendered headings, code and table rows expose original lines after metadat
   }
   assert.match(html, /<pre [^>]*data-source-end="17"/);
   assert.doesNotMatch(html, /onclick|data-source-(?:line|end)="9999"/);
+});
+
+test('sectioning starts at 32 Ki UTF-16 units of body, not file bytes or metadata', () => {
+  const metadata = '---\ntitle: 采样\n---\n';
+  const body = ('🔬'.repeat(511) + '\n\n').repeat(32);
+  const smaller = body.slice(0, -1);
+  assert.equal(body.length, 32 * 1024);
+  assert.deepEqual(previewSections(metadata + smaller, smaller), []);
+  const sections = previewSections(metadata + body, body);
+  assert.equal(sections.length, 4);
+  assert.equal(sections[0].offset, 3);
+  assert.equal(sections.map(section => section.text).join(''), body);
+});
+
+test('split preview coalesces medium drafts and waits for idle on large ones without flattening', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const published = [];
+  const queue = createPreviewQueue(content => published.push(content));
+  for (const [size, delay] of [[32 * 1024, 100], [256 * 1024, 100], [256 * 1024 + 1, 300]]) {
+    const draft = Text.of(['字'.repeat(size)]);
+    const next = draft.replace(0, 1, Text.of(['改']));
+    t.mock.method(draft, 'toString', assert.fail);
+    t.mock.method(next, 'toString', assert.fail);
+    queue.update(draft, previewDelay('split', draft));
+    t.mock.timers.tick(delay - 1);
+    queue.update(next, previewDelay('split', next));
+    assert.equal(published.length, 0);
+    if (size > 256 * 1024) {
+      t.mock.timers.tick(299);
+      assert.equal(published.length, 0);
+    }
+    t.mock.timers.tick(1);
+    assert.equal(published.shift(), next);
+  }
+  t.mock.timers.tick(500);
+  assert.equal(published.length, 0);
+});
+
+test('small notes, disk snapshots and preview mode bypass pending drafts; teardown cancels file work', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const published = [];
+  const queue = createPreviewQueue(content => published.push(content));
+  const saved = '🔬'.repeat(16 * 1024);
+  const large = Text.of([saved]);
+  const small = Text.of([saved.slice(0, -2) + '字']);
+  for (const [mode, current] of [['split', small], ['split', saved], ['preview', large]]) {
+    queue.update(large, previewDelay('split', large));
+    queue.update(current, previewDelay(mode, current));
+    assert.equal(published.shift(), current);
+    t.mock.timers.tick(500);
+    assert.equal(published.length, 0);
+  }
+  queue.update(large, previewDelay('split', large));
+  queue.cancel();
+  t.mock.timers.tick(500);
+  assert.equal(published.length, 0);
 });
 
 test('section boundaries keep blocks intact, and navigation uses original lines through metadata and math', () => {

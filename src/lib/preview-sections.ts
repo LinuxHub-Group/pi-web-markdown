@@ -9,7 +9,7 @@ export interface PreviewSection {
 
 // Token-dense tables are much more expensive than plain prose of the same size.
 // Use both budgets, but never cut a block to meet one.
-export const SECTION_THRESHOLD = 128 * 1024;
+export const SECTION_THRESHOLD = 32 * 1024;
 const MAX_CHARS = 8192;
 const MAX_LINES = 240;
 

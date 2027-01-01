@@ -47,7 +47,9 @@ const Section = memo(function Section({ text, offset, lines, first, components }
 
 export function SectionedPreview({ sections, components }: { sections: PreviewSection[]; components: Components }) {
   const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => observeSections(root.current!), [sections]);
+  // Index keys keep the same observed nodes until the section count changes.
+  // Preserve pending frames and selection/focus holds across ordinary edits.
+  useLayoutEffect(() => observeSections(root.current!), [sections.length]);
   return (
     <div className="md-preview-sections" ref={root}>
       {sections.map((section, i) => <Section key={i} {...section} first={i === 0} components={components} />)}

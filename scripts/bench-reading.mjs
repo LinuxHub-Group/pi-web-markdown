@@ -1,7 +1,7 @@
 // Headless initial preview, NOT WebView startup, paint or scrolling time.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
@@ -9,11 +9,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
 // Run each file in a fresh process so peak RSS is attributable to this sample.
+const mixedNote = '04-mixed-100k.md';
 const root = process.argv[2];
 assert.ok(root, 'Pass the directory printed by npm run fixtures:reading');
 if (!process.argv[3]) {
   console.log(`Node ${process.version}, ${process.platform}/${process.arch}, Viewer initial static render`);
-  for (const name of ['01-note.md', '02-report.md', '03-mixed.md']) {
+  const samples = ['01-note.md', '02-report.md', '03-mixed.md'];
+  // Directories generated before the medium mixed note are still usable.
+  if (existsSync(join(root, mixedNote))) samples.push(mixedNote);
+  for (const name of samples) {
     execFileSync(process.execPath, [fileURLToPath(import.meta.url), root, name], {
       env: { ...process.env, NODE_ENV: 'production' }, stdio: 'inherit',
     });
@@ -24,7 +28,7 @@ if (!process.argv[3]) {
   const project = fileURLToPath(new URL('../', import.meta.url));
   const vite = await createServer({
     root: project, configFile: false, resolve: { alias: { '@': `${project}src` } },
-    server: { middlewareMode: true, watch: null, hmr: false }, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
   });
   try {
     const { Viewer } = await vite.ssrLoadModule('/src/components/Viewer.tsx');
@@ -38,8 +42,12 @@ if (!process.argv[3]) {
     const pending = html.match(/data-preview-pending/g)?.length ?? 0;
     const tables = html.match(/<table\b/g)?.length ?? 0;
     assert.ok(html.includes('href="#user-content-end"') && html.includes('TIM1_CCR4'));
-    if (!pending) assert.ok(html.includes('id="user-content-end"'));
-    if (name === '03-mixed.md') assert.ok(pending > 0 && tables > 0 && tables < 10);
+    assert.ok(pending > 0, `${name}: expected offscreen sections to be deferred`);
+    if (name === '03-mixed.md' || name === mixedNote) {
+      const code = html.match(/class="markdown-code-block"/g)?.length ?? 0;
+      assert.ok(tables > 0 && tables < 10, `${name}: mounted ${tables} tables`);
+      assert.ok(code > 0 && code < 10, `${name}: mounted ${code} code blocks`);
+    }
     console.log(`${name}: ${Math.round(ms)} ms, peak RSS ${Math.round(process.resourceUsage().maxRSS / 1024)} MiB, ${pending} deferred, ${tables} tables mounted`);
   } finally {
     await vite.close();

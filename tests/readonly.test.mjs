@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fromHtml } from 'hast-util-from-html';
+import { Text } from '@codemirror/state';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
@@ -17,10 +18,10 @@ const { Viewer } = await vite.ssrLoadModule('/src/components/Viewer.tsx');
 const { I18nProvider } = await vite.ssrLoadModule('/src/hooks/useI18n.tsx');
 const { loadPrismLanguage } = await vite.ssrLoadModule('/src/lib/prism-languages.ts');
 
-function render(content, { name = 'test.ts', kind = 'text', language = 'typescript', mode = 'source', editable = false, wrapLines } = {}) {
+function render(content, { name = 'test.ts', kind = 'text', language = 'typescript', mode = 'source', editable = false, wrapLines, draft } = {}) {
   const file = { name, abs: `/root/${name}`, kind, language, content };
   return renderToStaticMarkup(createElement(I18nProvider, null, createElement(Viewer, {
-    file, content, mode, editable, wrapLines, documentId: 'test', rootDir: '/root', locale: 'en',
+    file, content: draft ?? content, mode, editable, wrapLines, documentId: 'test', rootDir: '/root', locale: 'en',
   })));
 }
 
@@ -152,6 +153,21 @@ test('large source and split mount a lazy virtual editor instead of embedding th
   const blocked = render(content, { ...options, editable: false, mode: 'source' });
   assert.doesNotMatch(blocked, /md-virtual-editor|<textarea/);
   assert.match(blocked, /data-preview-pending/);
+});
+
+test('opening preview or split shows the current medium draft immediately and defers distant tables', () => {
+  const block = '```c\n' + 'sample_adc();\n'.repeat(24) + '```\n\n| CH | Count |\n|---|---|\n| A | 123 |\n\n';
+  const draft = Text.of(('# Draft\n\n' + block.repeat(200) + 'Last reading').split('\n'));
+  assert.ok(draft.length >= 32 * 1024 && draft.length < 128 * 1024);
+  for (const mode of ['preview', 'split']) {
+    const html = render('# Saved', { name: 'bench.md', kind: 'markdown', editable: true, mode, draft });
+    assert.match(html, /<h1 data-source-line="1">Draft<\/h1>/);
+    assert.doesNotMatch(html, /Saved/);
+    assert.match(html, /data-preview-pending/);
+    assert.match(html, /Last reading/);
+    const tables = html.match(/<table\b/g)?.length;
+    assert.ok(tables > 0 && tables < 10);
+  }
 });
 
 test('long preview and split mount only the first group, preserving inert text and the entire draft', () => {

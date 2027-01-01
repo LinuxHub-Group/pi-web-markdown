@@ -136,7 +136,7 @@ test('split scroll throttles the latest gesture, avoids feedback and cancels pen
   assert.equal(source.scrollTop, 80);
 });
 
-test('section window skips stale work, protects a selection, and releases it after copying', t => {
+test('section window skips stale work and protects selections and focus until release', t => {
   const listeners = new Map();
   const frames = new Map();
   let notify, selected, serial = 0;
@@ -157,7 +157,7 @@ test('section window skips stale work, protects a selection, and releases it aft
     t.after(() => old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name]);
   }
   const parts = Array.from({ length: 5 }, (_, index) => {
-    const part = { rich: !index, contains: () => false, hasAttribute: () => !part.rich };
+    const part = { rich: !index, contains: node => node === part, hasAttribute: () => !part.rich };
     t.after(registerSection(part, { show() { part.rich = true; }, hide() { part.rich = false; } }));
     return part;
   });
@@ -169,8 +169,12 @@ test('section window skips stale work, protects a selection, and releases it aft
   move(3, 4);
   tick();
   assert.deepEqual(parts.map(p => p.rich), [true, false, false, true, false]);
+  globals.document.activeElement = parts[0];
   selected = null;
   listeners.get('selectionchange')();
+  assert.equal(parts[0].rich, true);
+  globals.document.activeElement = null;
+  listeners.get('focusin')();
   assert.equal(parts[0].rich, false);
   close();
   assert.equal(frames.size, 0);
