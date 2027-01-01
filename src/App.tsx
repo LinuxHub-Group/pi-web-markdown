@@ -9,6 +9,7 @@ import { assetPayload } from "@/lib/attachments";
 import { SearchField, SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
+import { useDirectoryTree } from "@/hooks/useDirectoryTree";
 import { documentString, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
 import { discardDraft, listDrafts, type Draft } from "@/lib/drafts";
 import { FileApiError, fileRequest } from "@/lib/file-api";
@@ -23,7 +24,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
 import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes, pathKey, trimTrailingSlash } from "@/lib/file-paths";
 import { WatchChanges } from "@/lib/watch-changes";
-import type { DeleteTarget, FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
+import type { DeleteTarget, FilePayload, RootInfo, TreeEdit, TreeMenuTarget, ViewMode } from "@/types";
 
 // Draft text changes on every editor transaction. The tree only needs to see
 // transitions such as clean → dirty, saving, or a disk conflict.
@@ -82,29 +83,6 @@ function saveExpanded(set: ReadonlySet<string>): void {
   writeStored("pi-md:expanded", JSON.stringify([...set]));
 }
 
-function collectFiles(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
-  for (const node of nodes) {
-    if (node.type === "file") out.push(node);
-    else if (node.children) collectFiles(node.children, out);
-  }
-  return out;
-}
-
-function collectDirs(nodes: TreeNode[], out: Set<string> = new Set()): Set<string> {
-  for (const node of nodes) {
-    if (node.type !== "dir") continue;
-    out.add(node.path);
-    if (node.children) collectDirs(node.children, out);
-  }
-  return out;
-}
-
-function pickDefaultFile(files: TreeNode[]): string | null {
-  const readme = files.find((item) => /^readme\.(md|markdown|mdx|mdown)$/i.test(item.name))
-    ?? files.find((item) => /\.(md|markdown|mdx|mdown)$/i.test(item.name));
-  return readme?.path ?? files[0]?.path ?? null;
-}
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -158,11 +136,6 @@ export function App() {
   const infoRef = useRef<RootInfo | null>(null);
   const [rootDir, setRootDir] = useState("");
   const rootDirRef = useRef("");
-  const [tree, setTree] = useState<TreeNode[]>([]);
-  const dirsRef = useRef<Set<string>>(new Set());
-  useEffect(() => { dirsRef.current = collectDirs(tree); }, [tree]);
-  const [treeLoading, setTreeLoading] = useState(true);
-  const [treeError, setTreeError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded);
   const [filter, setFilter] = useState("");
   const [panel, setPanel] = useState<"files" | "filter" | "search">("files");
@@ -197,7 +170,19 @@ export function App() {
 
   const { tabs, tabsRef, commitTabs, updateTab, loadTab, saveTab, flushDrafts, saveNotice, setSaveNotice, draftFailed, setDraftFailed } = useDocuments(localeRef, folderOpenRef, rootDirRef);
   const [recovery, setRecovery] = useState<{ root: string; drafts: Draft[] } | null>(null);
-  const treeRequest = useRef(0);
+  const directory = useDirectoryTree(rootDirRef, folderOpenRef, expanded, panel === "filter" ? filter.trim() : "", localeRef);
+  const { tree, treeLoading, treeError, resetTree, loadTree, initialFile, directoryLink } = directory;
+  const firstFileRef = useRef<((open: boolean) => void) | null>(null);
+  const pendingFirst = useRef<{ query: string; open: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingFirst.current;
+    if (!pending) return;
+    if (panel !== "filter" || filter !== pending.query || !folderOpen) pendingFirst.current = null;
+    else if (!directory.loading) {
+      pendingFirst.current = null;
+      if (document.activeElement === filterInput.current) firstFileRef.current?.(pending.open);
+    }
+  }, [directory.loading, filter, panel, folderOpen]);
   const infoRequest = useRef(0);
   const [activeKey, setActiveKeyState] = useState<string | null>(null);
   const activeKeyRef = useRef<string | null>(null);
@@ -254,7 +239,8 @@ export function App() {
     setInfo(next);
     const dir = rootOfInfo(next);
     if (dir !== rootDirRef.current) {
-      treeRequest.current++;
+      resetTree();
+      pendingFirst.current = null;
       setRecovery(null);
       setMenuNotice(null);
       setFilter("");
@@ -263,11 +249,10 @@ export function App() {
       setCtxMenu(null);
       treeEditRef.current = null;
       setTreeEdit(null);
-      setTree([]);
     }
     rootDirRef.current = dir;
     setRootDir(dir);
-  }, []);
+  }, [resetTree]);
 
   const setActiveKey = useCallback((key: string | null) => {
     if (activeKeyRef.current !== key) {
@@ -370,25 +355,6 @@ export function App() {
     setDeleteTarget({ path: target.path, name: target.name, type: target.type });
   }, [clearTreeEdit]);
 
-  const loadTree = useCallback(async (): Promise<TreeNode[]> => {
-    const seq = ++treeRequest.current;
-    try {
-      const data = await fileRequest<RootInfo & { entries: TreeNode[] }>("/api/tree");
-      if (seq !== treeRequest.current || rootOfInfo(data) !== rootDirRef.current) return [];
-      const entries: TreeNode[] = Array.isArray(data.entries) ? data.entries : [];
-      setTree(entries);
-      setRevision(value => value + 1);
-      setTreeError(null);
-      return entries;
-    } catch (cause) {
-      if (seq !== treeRequest.current) return [];
-      setTreeError(`${label(localeRef.current, "md.treeFailed")}: ${String((cause as Error)?.message || cause)}`);
-      return [];
-    } finally {
-      if (seq === treeRequest.current) setTreeLoading(false);
-    }
-  }, []);
-
   async function confirmDelete() {
     if (!deleteTarget || deleteBusy) return;
     const target = deleteTarget;
@@ -439,7 +405,7 @@ export function App() {
         try { window.localStorage.removeItem("pi-md:last-file"); } catch { /* storage unavailable */ }
       }
       setDeleteTarget(null);
-      await loadTree();
+      loadTree([target.path]);
     } catch (cause) {
       if (origin !== rootDirRef.current) return;
       if (cause instanceof FileApiError && cause.code === "trash_retained") void loadTree();
@@ -606,7 +572,7 @@ export function App() {
           });
         }
         applyRenameToTabs(edit.type, fromRel, toRel);
-        await loadTree();
+        loadTree([fromRel, toRel]);
         const activeTab = tabsRef.current.find((tab) => tab.key === activeKeyRef.current);
         if (activeTab && folderOpenRef.current) {
           const rel = relativeToRoot(activeTab.abs, rootDirRef.current);
@@ -622,14 +588,14 @@ export function App() {
       clearTreeEdit();
       if (edit.kind === "create-dir") {
         expandDir(createdRel);
-        await loadTree();
+        loadTree([createdRel]);
       } else {
         expandDir(createdRel.slice(0, Math.max(0, createdRel.lastIndexOf("/"))));
         setDrawerOpen(false);
         openRelative(createdRel);
         focusNewNote.current = pathKey(joinFilePath(root, createdRel));
         setTemporaryMode("split");
-        void loadTree();
+        loadTree([createdRel]);
       }
     } catch (cause) {
       if (rootDirRef.current === root) setEditError(actionError(locale, cause, fallbackKey));
@@ -727,14 +693,16 @@ export function App() {
     if (folderOpenRef.current) {
       const rel = relativeToRoot(norm, rootDirRef.current);
       if (rel !== null) {
-        if (!rel || dirsRef.current.has(rel)) return;
-        expandAncestors(rel);
-        openAbs(norm);
+        if (!rel) return;
+        const active = activeKeyRef.current;
+        void directoryLink(rel).then(skip => {
+          if (!skip && activeKeyRef.current === active) openAbs(norm);
+        });
         return;
       }
     }
     openAbs(norm);
-  }, [expandAncestors, openAbs]);
+  }, [directoryLink, openAbs]);
 
   /** Close the folder section: untouched tabs inside it are closed; edited ones stay as standalone files. */
   const closeFolder = useCallback(() => {
@@ -759,16 +727,14 @@ export function App() {
       }
     }
     folderOpenRef.current = false;
-    treeRequest.current++;
+    infoRequest.current++;
+    resetTree();
     setFolderOpenState(false);
     setPanel("files");
-    setTree([]);
-    setTreeLoading(false);
-    setTreeError(null);
     setFilter("");
     setCtxMenu(null);
     clearTreeEdit();
-  }, [clearTreeEdit, commitTabs, setActiveKey]);
+  }, [clearTreeEdit, commitTabs, resetTree, setActiveKey]);
 
   /** Show the folder section and merge any open tabs that live inside the new root. */
   const refreshFolder = useCallback(async (onReconnect = false) => {
@@ -781,9 +747,7 @@ export function App() {
     } catch { return; }
     folderOpenRef.current = true;
     setFolderOpenState(true);
-    setTreeLoading(true);
-    const entries = await loadTree();
-    if (seq !== infoRequest.current) return;
+    loadTree();
     const root = rootDirRef.current;
     const active = tabsRef.current.find((tab) => tab.key === activeKeyRef.current) ?? null;
     if (active) {
@@ -794,12 +758,9 @@ export function App() {
       }
       return;
     }
-    const pick = pickDefaultFile(collectFiles(entries));
-    if (pick) {
-      expandAncestors(pick);
-      openRelative(pick);
-    }
-  }, [applyInfo, expandAncestors, loadTree, openRelative]);
+    const pick = await initialFile();
+    if (pick && seq === infoRequest.current && !activeKeyRef.current) openRelative(pick);
+  }, [applyInfo, expandAncestors, loadTree, initialFile, openRelative]);
 
   // Events pushed by the desktop shell (picked files, opened folders, drag-drop).
   const hostHandlerRef = useRef<(event: HostEvent) => void>(() => {});
@@ -834,33 +795,27 @@ export function App() {
       try {
         const data = await fileRequest<RootInfo>("/api/info");
         if (!cancelled && seq === infoRequest.current) applyInfo(data);
-      } catch { /* header falls back to the app name */ }
+      } catch { if (!cancelled && seq === infoRequest.current) resetTree(); }
       if (cancelled || seq !== infoRequest.current) return;
 
       const params = new URLSearchParams(window.location.search);
       if (!folderOpenRef.current) {
         const requested = params.get("file");
         try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
-        setTreeLoading(false);
         const root = rootDirRef.current;
         if (root && requested) openAbs(joinFilePath(root, requested));
         return;
       }
 
-      const entries = await loadTree();
-      if (cancelled || seq !== infoRequest.current) return;
-      const files = collectFiles(entries);
+      loadTree();
       const stored = readStored("pi-md:last-file");
       // A desktop shell or "open file" launch asks for one specific file: /?file=<rel path>.
       const requested = params.get("file");
       if (requested) {
         try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
       }
-      let pick: string | null = null;
-      if (requested && files.some((item) => item.path === requested)) pick = requested;
-      else if (stored && files.some((item) => item.path === stored)) pick = stored;
-      else pick = pickDefaultFile(files);
-      if (pick) { expandAncestors(pick); openRelative(pick); }
+      const pick = await initialFile(requested, stored);
+      if (pick && !cancelled && seq === infoRequest.current && !activeKeyRef.current) openRelative(pick);
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -879,8 +834,8 @@ export function App() {
         const plan = changes.plan(rootDirRef.current);
         changes = new WatchChanges();
         if (folderOpenRef.current) {
-          if (plan.tree === null || plan.tree.length) void loadTree();
-          else if (plan.search) setRevision(value => value + 1);
+          if (plan.tree === null || plan.tree.length) loadTree(plan.tree ?? undefined);
+          if (plan.search) setRevision(value => value + 1);
         }
         for (const tab of tabsRef.current) {
           if (plan.affects(tab.key)) void loadTab(tab.key, tab.abs, { silent: true });
@@ -1032,7 +987,7 @@ export function App() {
     if (root !== rootDirRef.current) return;
     const current = tabsRef.current.find(item => item.id === tab.id);
     if (current?.draft === tab.draft && current?.conflict) discardAndReload(current);
-    void loadTree();
+    loadTree([result.path]);
     openRelative(result.path);
   }
 
@@ -1177,7 +1132,7 @@ export function App() {
           <button
             type="button"
             className="md-icon-btn"
-            onClick={() => { if (folderOpen) void loadTree(); }}
+            onClick={() => { if (folderOpen) { loadTree(); setRevision(value => value + 1); } }}
             title={label(locale, "md.refreshFiles")}
             aria-label={label(locale, "md.refreshFiles")}
             disabled={!folderOpen}
@@ -1233,10 +1188,12 @@ export function App() {
                   event.preventDefault();
                   setFilter("");
                 } else if (event.key === "ArrowDown" || (event.key === "Enter" && filter.trim())) {
-                  const first = sidebar.current?.querySelector<HTMLButtonElement>(".md-file-link");
-                  if (!first) return;
                   event.preventDefault();
-                  if (event.key === "Enter") first.click(); else first.focus();
+                  const open = event.key === "Enter";
+                  const first = sidebar.current?.querySelector<HTMLButtonElement>(".md-open-section .md-file-link");
+                  if (first) { if (open) first.click(); else first.focus(); }
+                  else if (folderOpen && directory.loading) pendingFirst.current = { query: filter, open };
+                  else firstFileRef.current?.(open);
                 }
               }}
               placeholder={label(locale, "md.searchPlaceholder")}
@@ -1279,7 +1236,8 @@ export function App() {
               }}
             >
               <SidebarTree
-                entries={tree}
+                entries={directory.entries}
+                firstFileRef={firstFileRef}
                 expanded={expanded}
                 onToggle={toggleFolder}
                 activePath={activeRelPath || null}
@@ -1291,8 +1249,8 @@ export function App() {
                 onRowContextMenu={openTreeMenu}
                 onCreateRoot={rootDir ? createAtRoot : undefined}
                 filter={filter}
-                loading={treeLoading}
-                error={treeError}
+                loading={directory.loading}
+                error={directory.error}
                 locale={locale}
                 labels={treeLabels}
               />
@@ -1450,7 +1408,7 @@ export function App() {
         }}
         onRestored={(path, isDir) => {
           if (rootDirRef.current !== recovery.root) return;
-          void loadTree();
+          loadTree([path]);
           if (isDir) expandDir(path);
           else openRelative(path);
         }}

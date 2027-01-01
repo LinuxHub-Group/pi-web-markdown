@@ -1,3 +1,27 @@
+/* Folder rows share the root's single-line pitch (--md-row). Keep the rows in
+   normal flow: a dirty row can grow on touch screens or while confirming. */
+.md-folder-section .md-tree-name {
+  line-height: 1.4;
+}
+
+.md-tree-rows > [aria-hidden="true"] {
+  /* Spacers change size while scrolling and must not anchor the scrollport. */
+  overflow-anchor: none;
+}
+
+.md-tree-rows .md-tree-row .md-tab-confirm {
+  max-width: calc(100% - 4px);
+}
+
+.md-tree-rows .md-tab-confirm-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.md-tree-rows .md-tab-confirm-btn {
+  flex: none;
+}
+
 /* Session sidebar: tabs or the files below the sessions, project groups, session rows, files. */
 
 /*
