@@ -1,4 +1,4 @@
-# 共享文件服务回归（M0 / M2 / M3）
+# 共享文件服务回归（M0 / M2 / M3 / M4）
 
 项目根目录安装 Node.js ≥ 22.19、Rust ≥ 1.90 和 Cargo，先构建一次前端供独立服务读取。
 
@@ -28,7 +28,9 @@ try { npm run test:api } finally { Remove-Item Env:PI_MD_TEST_SECOND_VOLUME }
 
 | 请求 | 关键结果 |
 | --- | --- |
-| `GET info` / `GET tree` | `root,name`；树另含 `entries`，目录 `children`，文件 `size` |
+| `GET info` / `GET tree` | `root,name`；旧树另含 `entries`，目录 `children`，文件 `size`，保留 20,000 项上限 |
+| `GET directory?root=…&path=…` | 仅当前显式打开的库，必传预期根目录。`path` 为相对目录（根用空串），返回 `root,entries`，只列直接子项，含 `type,name,path`，先文件后文件夹，自然排序 |
+| `GET names?root=…&q=…` | 独立递归名称筛选，目录匹配时保留子树；空查询配合 `first=true` 获取启动候选（零或一个文件）。目录接口拒绝链接、越界和旧库，深度 >128 或超过条目预算时返回 413，不静默截断 |
 | `GET file?path=…` | 返回 `editable`，不可编辑时附 `readOnlyReason`（`extension`、`access`、`size`、`encoding`、`binary`、`lineEndings`）。可编辑 `.md` 的 `content` 为无签名 LF 文本，`size` 和 `version` 基于原始字节；图片、二进制和超过 4 MiB 的文本不带正文；越界 403、不存在 404 |
 | `GET search?q=…&root=…` | 按当前根目录扫描磁盘 Markdown；返回 `root,results:[{path,line,snippet}],skipped,truncated`。`root` 只校验不切换；区分大小写、每行一次、最多 200 行 |
 | `POST file {path,content,version}` | `ok,size,mtime,version`；缺版本 428，文件变化或删除 409，超限 413，不可编辑 415，归档或替换失败不写原文 |
@@ -37,7 +39,7 @@ try { npm run test:api } finally { Remove-Item Env:PI_MD_TEST_SECOND_VOLUME }
 | `POST mkdir/create/delete {path}`、`POST rename {path,name}` | 仅新建 `.md` 笔记，文件改名不能跨越 `.md` 边界。根目录受保护，同名 409。删除移入回收站；跨卷提交后清理失败返回 `409 trash_retained` 和 `recoveryId`，容量不足 `500 storage_full` |
 | `GET recovery` / `POST restore {root,id,name?}` | 返回当前库 `root,entries,trashLimitBytes,trashLimitEntries`；恢复到原目录，不覆盖已有目标，改名遵循 `.md` 边界；不能使用别的库的记录 |
 | `POST purge {root,ids}` | 仅当前显式打开的库，永久删除已确认的回收记录，返回 `ok,removed`。禁止空列表、重复、历史、非法或跨库 ID，不接受全量通配符 |
-| `GET watch` | 先收 `: connected`，再外部写入，等待 `event: change` 的 `data: {"paths":[…]}` 含目标相对路径；换根后旧流结束 |
+| `GET watch` | 先收 `: connected`，再外部写入，等待 `event: change` 的 `data: {"paths":[…],"structure":…}` 含相对路径和是否需复核目录的提示；空数组全量核对。换根或接收落后丢消息时结束旧流 |
 
 `POST file` 按已验证的原始字节恢复 UTF-8 BOM、CRLF 或 LF。仅换行或 BOM 被外部改动也必须返回 409。混合换行或孤立 CR 的笔记只读；提交这类正文返回 400。格式还原后超 4 MiB 返回 413，不发布附件。`save-as` 无磁盘基线，保留提交的有效文本格式。
 
@@ -47,4 +49,4 @@ try { npm run test:api } finally { Remove-Item Env:PI_MD_TEST_SECOND_VOLUME }
 
 ## 已验证范围
 
-Linux 下浏览器宿主 54 项、模拟桌面宿主 56 项通过。包括[权限与搜索契约](contract.test.mjs)、[附件保存与复制整个库后再检索](attachments.test.mjs)、[回收站清理与切库隔离](purge.test.mjs)和真实跨卷往返。M0 的旧草稿覆盖 TODO 已改成强制断言；还验证并发写、归档失败、同名恢复、历史过期和回收站上限。状态与草稿另见 [documents.test.mjs](../documents.test.mjs)。这些测试不替代 [Windows 实机验收](../../docs/VALIDATION.md)。
+Linux 下浏览器宿主 63 项、模拟桌面宿主 66 项通过。每轮会在独立临时目录创建并清理 20,001 个文件，验证完整列表和末项筛选。包括[权限与搜索契约](contract.test.mjs)、[附件保存与复制整个库后再检索](attachments.test.mjs)、[回收站清理与切库隔离](purge.test.mjs)和真实跨卷往返。M0 的旧草稿覆盖 TODO 已改成强制断言；还验证并发写、归档失败、同名恢复、历史过期和回收站上限。状态与草稿另见 [documents.test.mjs](../documents.test.mjs)。这些测试不替代 [Windows 实机验收](../../docs/VALIDATION.md)。
