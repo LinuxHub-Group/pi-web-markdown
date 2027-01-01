@@ -17,7 +17,7 @@ cargo test --manifest-path server-core/Cargo.toml --locked
 
 `npm test` 依次跑 `test:paste`、`test:documents`、`test:reading` 和 `test:api`（默认浏览器宿主）。PowerShell 用 `$env:PI_MD_TEST_BACKEND='rust'` 后运行 `npm run test:api`，完成后 `Remove-Item Env:PI_MD_TEST_BACKEND`。两端复用同一批临时目录用例。具体请求、错误码和宿主差异见[文件服务回归](../tests/api/README.md)。
 
-Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs)及[缩进](../tests/indent.test.mjs) 21 项、[文档与模拟 IndexedDB](../tests/documents.test.mjs)及[笔记权限](../tests/notes.test.mjs) 20 项、[阅读导航](../tests/reading.test.mjs)、[静态渲染](../tests/preview.test.mjs)、[只读视图](../tests/readonly.test.mjs)和[操作栏](../tests/note-actions.test.mjs) 39 项、浏览器宿主 54 项、模拟桌面宿主 56 项、Rust 拖入、回收、定位策略和 CLI 共 14 项，合计 204 项全部通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
+Linux x64 验证记录：Node 26.15.1、Rust 1.99.1。类型检查和生产构建通过；[粘贴](../tests/markdown-paste.test.mjs)及[缩进](../tests/indent.test.mjs) 21 项、[文档与模拟 IndexedDB](../tests/documents.test.mjs)及[笔记权限](../tests/notes.test.mjs) 20 项、[阅读导航](../tests/reading.test.mjs)、[静态渲染](../tests/preview.test.mjs)、[只读视图](../tests/readonly.test.mjs)和[操作栏及恢复中心](../tests/note-actions.test.mjs) 46 项、浏览器宿主 54 项、模拟桌面宿主 56 项、Rust 拖入、回收、定位策略和 CLI 共 14 项，合计 211 项全部通过。Windows MSVC 目标的锁定依赖解析通过，未构建桌面窗口。
 
 原有覆盖风险不再作为 TODO：读取 A，草稿 B，外部程序写 C，即使相同大小与时间戳且没有 SSE，写入仍返回 409，磁盘保留 C。没有版本的旧保存请求返回 428。该检查不能阻止外部进程在最后一次核验和替换之间写入。
 
@@ -52,6 +52,8 @@ Linux 已用 `/tmp` 和 `/dev/shm` 两个文件系统实测文件和目录回收
 2. 在 100% / 125% 缩放下，从外部目录拖入图片和 PDF。落在源码区则插入链接，落在其他区域则打开文件。独立文件启动时不能添加附件或搜索其父目录；明确打开该目录后可以。验证同名、只读、附件目录为 junction、保存失败重试均不破坏既有文件。
 3. 保存后关闭程序，复制库并离线打开副本，用 `Ctrl+Shift+F` 查询中文、`STM32G431`、`TIM1_CCR4`。点击查看波形，修改副本的芯片型号，确认搜索结果刷新且原库未变。快速更改查询并切库，不能出现旧结果。
 4. 在有 Frontmatter、公式、表格、代码、长段落和重复标题的文档中测试大纲跳转、源码选区、分栏滚动位置。用 `Alt+←` / `Alt+→` 验证同文档、跨文档往返，再测试重命名、删除和重启。
+5. 在普通笔记和 `03-mixed.md` 的分栏中分别滚动预览、源码，左右快速换手，拖动滚动条跳至远处，再切换折行重试。检查停滚后顶部大致对应、两边不来回跳动，编辑选区和焦点不变。滚动后立即切换文件或点搜索结果，旧同步任务不得覆盖新位置。
+6. 在开头、中间和末尾互切预览、源码与分栏。检查宽度变化后仍接着刚才的内容阅读，尤其是分栏滚动后立即切换、编辑器尚未加载完就切回、切换后立即滚动。
 
 ## M2 · Windows 桌面验收（待测）
 
@@ -103,7 +105,7 @@ npm run bench:reading -- "path/to/generated-fixtures"
 5. 用副本验证大文件编辑。`02-report.md` 和 `03-mixed.md` 首次切到源码和分栏都应可编辑。确认中文标题左对齐，`#` 在标题左侧，`[跳至末尾](#end)` 的括号顺序正确。分别记录首次加载及再次切换到可输入的时间，检查 `.cm-line` 数量不随滚动持续增加。首段和末段试中文输入、Wrap、跨屏选区、撤销/重做、缩进、表格粘贴、截图和 PDF 拖入；切换标签检查草稿与滚动位置。与刚好 256 Ki 个 UTF-16 码元的小文件对照。
 6. 输入后立刻按 `Ctrl+S`，核对完整文件（含末尾标记、原始 BOM/换行）。验证保存中继续输入、外部修改冲突、草稿恢复、关闭和舍弃后没有旧备份复活。4 MiB 上限及服务端只读限制不变。
 
-无桌面补充检查：在 Node + jsdom 模拟 DOM 中加载 3 MiB 混排文档，首次创建 39 个 `.cm-line` 元素，核对末尾跳转、100 次中文文本事务、撤销/重做、折行配置、延迟加载期间的跳转、重挂载选区和分栏预览延迟更新。另测跨过大小阈值以及缩短保存后切回原生编辑器，两次均保留焦点和插入位置。模拟环境没有真实布局、绘制、系统输入法或 WebView2；节点数不是桌面性能指标。
+无桌面补充检查：在 Node + jsdom 模拟 DOM 中加载 3 MiB 混排文档，首次创建 39 个 `.cm-line` 元素，核对末尾跳转、100 次中文文本事务、撤销/重做、折行配置、延迟加载期间的跳转、重挂载选区和分栏预览延迟更新。另测增删内容跨过 256 Ki 阈值并保存，全程保留同一编辑器、焦点和插入位置。使用模拟几何数据在小笔记与 `03-mixed.md` 上检查三种视图的六个切换方向、快速切换和中断校正。模拟环境没有真实布局、绘制、系统输入法或 WebView2；节点数不是桌面性能指标。
 
 | 版本 / 样例 / 轮次 | 启动 / 首屏 ms | 滚动停顿 | 首屏 / 滚动后 MiB | 锚点 / 复制 |
 | --- | --- | --- | --- | --- |

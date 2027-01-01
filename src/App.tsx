@@ -1373,7 +1373,11 @@ export function App() {
               viewerRef={viewerRef} previewLabel={t("i18n.preview")} getHeadings={reading.getHeadings}
               onJump={line => reading.jump(activeTab.abs, line)}
               wrapLines={wrapLines} onWrap={() => updateTab(activeTab.key, tab => ({ ...tab, wrapLines: !wrapLines }))}
-              onMode={item => { setTemporaryMode(null); setMode(item); }} />}
+              onMode={item => {
+                if (lineCount != null) reading.prepareModeChange(item, lineCount);
+                setTemporaryMode(null);
+                setMode(item);
+              }} />}
           </div>
         </header>
         {draftFailed && <div className="md-save-status" role="alert">{label(locale, "md.draftFailed")}</div>}

@@ -98,7 +98,7 @@ const PreviewBody = memo(function PreviewBody({ directory: markdownDirectory, co
       return <code className={className} {...props}>{children}</code>;
     },
     pre({ children, node }) {
-      return <div data-source-line={node?.properties.dataSourceLine}>{children}</div>;
+      return <div data-source-line={node?.properties.dataSourceLine} data-source-end={node?.properties.dataSourceEnd}>{children}</div>;
     },
     a({ href, children, ...props }) {
       delete props.node;

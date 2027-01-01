@@ -22,13 +22,14 @@ function render(source) {
 test('rendered headings, code and table rows expose original lines after metadata and math expansion', () => {
   const source = ['---', 'title: 采样', '---', '# 参数', '', '$$x^2$$', '', '\\[ y^2 \\]', '',
     '$$a', 'b$$', '', '## 结果', '', '```c', 'TIM1_CCR4 = 5;', '```', '', '|型号|', '|---|', '|STM32G431|', '',
-    '<p data-source-line="9999" onclick="alert(1)">测试</p>'].join('\r\n');
+    '<p data-source-line="9999" data-source-end="9999" onclick="alert(1)">测试</p>'].join('\r\n');
   const { html, headings } = render(source);
   assert.deepEqual(headings.map(h => h.line), [4, 13]);
   for (const [block, line] of [['h1', 4], ['h2', 13], ['pre', 15], ['tr', 21], ['p', 23]]) {
     assert.match(html, new RegExp(`<${block}[^>]*data-source-line="${line}"`));
   }
-  assert.doesNotMatch(html, /onclick|data-source-line="9999"/);
+  assert.match(html, /<pre [^>]*data-source-end="17"/);
+  assert.doesNotMatch(html, /onclick|data-source-(?:line|end)="9999"/);
 });
 
 test('section boundaries keep blocks intact, and navigation uses original lines through metadata and math', () => {

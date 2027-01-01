@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { splitMarkdownMetadata } from '../src/lib/frontmatter.ts';
+import { applyAnchor, linkSplitScroll, previewPosition, readAnchor } from '../src/lib/split-scroll.ts';
 import { observeSections, registerSection, revealFragment, revealSection } from '../src/lib/preview-window.ts';
 import { locateSource, readHeadings, ReadingHistory, sourceBlock } from '../src/lib/reading.ts';
 
@@ -19,6 +20,120 @@ test('outline uses original lines including BOM, YAML and CRLF; excludes code an
   ]);
   assert.deepEqual(outline('---\n---\n# x'), [{ line: 3, depth: 1, text: 'x' }]);
   assert.deepEqual(outline('---\n# visible\n---\n# y').map(h => h.line), [2, 4]);
+});
+
+function splitFixture() {
+  const pane = height => Object.assign(new EventTarget(), { scrollTop: 0, scrollHeight: height, clientHeight: 300 });
+  const preview = pane(4000), source = pane(2000);
+  preview.getBoundingClientRect = () => ({ top: 90 });
+  const block = (line, y, height, end = line) => ({
+    dataset: { sourceLine: String(line), sourceEnd: String(end) },
+    getBoundingClientRect: () => ({ top: 90 + y - preview.scrollTop, bottom: 90 + y + height - preview.scrollTop }),
+  });
+  const blocks = [block(1, 20, 30), block(3, 80, 400), block(5, 500, 300, 14), block(16, 820, 20)];
+  preview.querySelector = () => null;
+  preview.querySelectorAll = () => blocks;
+  const mapping = { lines: 100, scrollDOM: source, lineAtTop: () => 1 + source.scrollTop / 20, topForLine: line => (line - 1) * 20 };
+  return { preview, source, block, mapping };
+}
+
+test('split scroll maps both ways through wrapped paragraphs, blank lines and fenced blocks', () => {
+  const { preview } = splitFixture();
+  for (const [line, top] of [[3, 80], [3.5, 280], [4, 480], [4.5, 490], [5, 500], [10, 650], [16, 820]]) {
+    assert.equal(previewPosition(preview, 100, line), top);
+    preview.scrollTop = top;
+    assert.equal(previewPosition(preview, 100), line);
+  }
+});
+
+test('switching views preserves the top source line through reflow and both scroll limits', () => {
+  const { preview, source, mapping } = splitFixture();
+  preview.scrollTop = 280;
+  const fromPreview = readAnchor(preview, null, 100);
+  applyAnchor(fromPreview, null, mapping);
+  assert.equal(source.scrollTop, 50);
+  source.scrollTop = 180;
+  const fromSource = readAnchor(null, mapping, 100);
+  mapping.topForLine = line => (line - 1) * 30;
+  applyAnchor(fromSource, preview, mapping);
+  assert.equal(preview.scrollTop, 650);
+  assert.equal(source.scrollTop, 270);
+  for (const top of [3700, 0]) {
+    preview.scrollTop = top;
+    applyAnchor(readAnchor(preview, null, 100), null, mapping);
+    assert.equal(source.scrollTop, top === 0 ? 0 : 1700);
+  }
+});
+
+test('switching immediately after scrolling split uses the last moved pane, not its delayed follower', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { preview, source, mapping } = splitFixture();
+  const link = linkSplitScroll(preview, source, { mapping });
+  source.dispatchEvent(new Event('wheel'));
+  source.scrollTop = 180;
+  source.dispatchEvent(new Event('scroll'));
+  assert.equal(link.anchor(100).line, 10);
+  assert.equal(preview.scrollTop, 0);
+  preview.dispatchEvent(new Event('wheel'));
+  preview.scrollTop = 280;
+  preview.dispatchEvent(new Event('scroll'));
+  assert.equal(link.anchor(100).line, 3.5);
+  link.destroy();
+  t.mock.timers.tick(800);
+  assert.equal(source.scrollTop, 180);
+});
+
+test('split scroll estimates pending sections and only probes blocks in the target section', () => {
+  const { preview, block } = splitFixture();
+  const sections = Array.from({ length: 724 }, (_, i) => block(1 + i * 240, i * 6000, 6000));
+  preview.querySelector = () => ({ children: sections });
+  preview.querySelectorAll = assert.fail;
+  const target = sections[690], start = Number(target.dataset.sourceLine), y = 690 * 6000;
+  target.querySelectorAll = () => [];
+  assert.equal(previewPosition(preview, 724 * 240, start + 120), y + 3000);
+  preview.scrollTop = y + 3000;
+  assert.equal(previewPosition(preview, 724 * 240), start + 120);
+  target.querySelectorAll = () => [block(start + 120, y + 2500, 40)];
+  assert.equal(previewPosition(preview, 724 * 240, start + 120), y + 2500);
+});
+
+test('split scroll throttles the latest gesture, avoids feedback and cancels pending work on navigation or teardown', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { preview, source, mapping } = splitFixture();
+  const link = linkSplitScroll(preview, source, { mapping });
+  function scroll(pane, top) { pane.scrollTop = top; pane.dispatchEvent(new Event('scroll')); }
+  scroll(source, 90); // history restore, not a user gesture
+  t.mock.timers.tick(500);
+  assert.equal(preview.scrollTop, 0);
+  preview.dispatchEvent(new Event('wheel'));
+  scroll(preview, 80);
+  t.mock.timers.tick(90);
+  scroll(preview, 500);
+  assert.equal(source.scrollTop, 90);
+  t.mock.timers.tick(10);
+  assert.equal(source.scrollTop, 80);
+  scroll(source, 81); // programmatic event and rounding must not bounce back
+  t.mock.timers.tick(110);
+  assert.equal(preview.scrollTop, 500);
+  source.dispatchEvent(new Event('pointerdown'));
+  scroll(source, 180);
+  t.mock.timers.tick(100);
+  assert.equal(preview.scrollTop, 650);
+  scroll(source, 1700);
+  t.mock.timers.tick(100);
+  assert.equal(preview.scrollTop, 3700);
+  scroll(source, 0);
+  t.mock.timers.tick(100);
+  assert.equal(preview.scrollTop, 0);
+  scroll(source, 80);
+  link.cancel();
+  t.mock.timers.tick(500);
+  assert.equal(preview.scrollTop, 0);
+  preview.dispatchEvent(new Event('wheel'));
+  scroll(preview, 820);
+  link.destroy();
+  t.mock.timers.tick(500);
+  assert.equal(source.scrollTop, 80);
 });
 
 test('section window skips stale work, protects a selection, and releases it after copying', t => {
@@ -86,7 +201,7 @@ test('virtual jumps use the line index, including the final line, and recover mo
   assert.deepEqual(locateSource(doc, target.line - 1, 'TIM1_CCR4'), target);
 });
 
-test('jump selects the closest literal hit in edited source, with textarea offsets and line fallback', () => {
+test('jump selects the closest literal hit in edited source, with UTF-16 offsets and line fallback', () => {
   const text = 'A+B\r\n中文\r\nxx A+B!\r\nnext';
   assert.deepEqual(locateSource(text, 3, 'A+B'), { line: 3, start: 10, end: 13 });
   assert.deepEqual(locateSource(text, 4, 'A+B'), { line: 3, start: 10, end: 13 });

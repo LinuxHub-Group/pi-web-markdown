@@ -4,6 +4,7 @@ import type { AttachmentProps } from "@/hooks/useAttachments";
 import type { DraftAsset } from "@/lib/attachments";
 import type { DocumentText } from "@/lib/documents";
 import type { mountEditor } from "@/lib/large-editor";
+import type { SourceLines } from "@/lib/split-scroll";
 import { label } from "@/lib/ui-labels";
 import { useI18n } from "@/hooks/useI18n";
 
@@ -19,6 +20,7 @@ export interface VirtualProps extends AttachmentProps {
 // Only the last request for this exact mount should reach the editor.
 interface SourcePort {
   readonly doc: DocumentText;
+  readonly mapping: SourceLines | null;
   scrollTop: number;
   reveal(start: number, end: number): void;
   focusWhenReady(): void;
@@ -45,6 +47,7 @@ export function VirtualEditor(props: VirtualProps) {
     let target: [number, number] | undefined;
     virtualSources.set(node, {
       get doc() { return editor.current?.doc ?? latest.current.content; },
+      get mapping() { return editor.current; },
       get scrollTop() { return editor.current?.scrollDOM.scrollTop ?? top; },
       set scrollTop(value) {
         target = undefined;
@@ -70,6 +73,7 @@ export function VirtualEditor(props: VirtualProps) {
         instance.focus();
       }
       setStatus("ready");
+      node.dispatchEvent(new Event("md-editor-ready"));
     }).catch(() => {
       if (disposed) return;
       editor.current?.destroy();

@@ -946,6 +946,8 @@ export function preparePreviewSection(body: string, offset: number) {
         if (node.type !== "element") continue;
         const start = node.position?.start.line;
         if (start && /^(h[1-6]|p|li|pre|tr|blockquote|hr|details|summary|img)$/.test(node.tagName)) {
+          const end = node.position?.end.line;
+          if (end && end > start) node.properties.dataSourceEnd = sourceLine(end);
           node.properties.dataSourceLine = sourceLine(start);
         }
         if (node.tagName !== "math" && node.tagName !== "svg") mark(node);

@@ -44,6 +44,19 @@ export function mountEditor(host: HTMLElement, get: () => VirtualProps) {
     focus() { view.focus(); },
     scrollDOM: view.scrollDOM,
     get doc() { return view.state.doc; },
+    get lines() { return view.state.doc.lines; },
+    lineAtTop() {
+      const y = Math.max(0, view.scrollDOM.scrollTop - view.documentPadding.top);
+      const block = view.lineBlockAtHeight(y);
+      const line = view.state.doc.lineAt(block.from).number;
+      return line + Math.max(0, Math.min(1, (y - block.top) / Math.max(1, block.height)));
+    },
+    topForLine(line: number) {
+      const doc = view.state.doc;
+      const number = Math.max(1, Math.min(doc.lines, Math.floor(line)));
+      const block = view.lineBlockAt(doc.line(number).from);
+      return view.documentPadding.top + block.top + Math.max(0, Math.min(1, line - number)) * block.height;
+    },
     sync() {
       const props = get();
       // Normal typing gives React the very same immutable Text, no round trip through strings.

@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { applyAnchor, linkSplitScroll, readAnchor, type ReadingAnchor } from "@/lib/split-scroll";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import { revealSection } from "@/lib/preview-window";
 import { locateSource, pathKey, readHeadings, ReadingHistory, sourceBlock, type Heading, type Visit } from "@/lib/reading";
@@ -80,7 +81,37 @@ function panes(viewer: HTMLElement) {
   return { preview, source: host, editor, capture, restore };
 }
 
+// A mode change reflows both columns. Recheck once after lazy sections and CM
+// have measured, but never override a newer gesture, search jump or tab change.
+function resumePosition(viewer: HTMLElement, view: ReturnType<typeof panes>, visit: Visit, anchor: ReadingAnchor) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const preview = view.source && view.preview === viewer ? null : view.preview;
+  const align = () => {
+    applyAnchor(anchor, preview, view.editor?.mapping ?? null);
+    view.capture(visit);
+  };
+  let timer: ReturnType<typeof setTimeout>;
+  const settle = () => {
+    align();
+    timer = setTimeout(() => { align(); controller.abort(); }, 300);
+  };
+  signal.addEventListener("abort", () => clearTimeout(timer));
+  for (const event of ["wheel", "pointerdown", "keydown", "beforeinput"]) {
+    viewer.addEventListener(event, () => controller.abort(), { capture: true, passive: true, signal });
+  }
+  if (preview !== viewer) viewer.scrollTop = 0;
+  if (view.source && !view.editor?.mapping) {
+    align();
+    view.source.addEventListener("md-editor-ready", settle, { once: true, signal });
+  } else settle();
+  return { anchor, controller };
+}
+
 export function useReading({ viewerRef, documentId, abs, root, content, mode, ready, openAbs }: ReadingOptions) {
+  const linked = useRef<ReturnType<typeof linkSplitScroll> | null>(null);
+  const pending = useRef<{ visit: Visit; anchor: ReadingAnchor; mode: ViewMode } | null>(null);
+  const resuming = useRef<ReturnType<typeof resumePosition> | null>(null);
   const [history] = useState(() => {
     try { return new ReadingHistory(window.localStorage.getItem(STORAGE_KEY)); }
     catch { return new ReadingHistory(); }
@@ -92,9 +123,16 @@ export function useReading({ viewerRef, documentId, abs, root, content, mode, re
   useLayoutEffect(() => {
     history.activate(root, abs);
     const viewer = viewerRef.current;
+    const transfer = pending.current;
+    pending.current = null;
     if (!viewer || !ready || !history.current) { sync(); return; }
     const view = panes(viewer);
-    view.restore(history.current, content);
+    if (transfer?.visit === history.current && transfer.mode === mode && !history.current.target) {
+      resuming.current = resumePosition(viewer, view, history.current, transfer.anchor);
+    } else view.restore(history.current, content);
+    if (mode === "split" && view.source && view.editor && view.preview !== viewer) {
+      linked.current = linkSplitScroll(view.preview, view.source, view.editor);
+    }
     sync();
     // Cache during scroll, not during cleanup: React may already have replaced the old DOM by then.
     const capture = () => { if (history.current) view.capture(history.current); };
@@ -103,6 +141,10 @@ export function useReading({ viewerRef, documentId, abs, root, content, mode, re
     view.source?.addEventListener("scroll", capture, true);
     window.addEventListener("pagehide", sync);
     return () => {
+      resuming.current?.controller.abort();
+      resuming.current = null;
+      linked.current?.destroy();
+      linked.current = null;
       CSS.highlights?.delete("pi-md-hit");
       view.preview.removeEventListener("scroll", capture);
       view.source?.removeEventListener("scroll", capture, true);
@@ -111,7 +153,24 @@ export function useReading({ viewerRef, documentId, abs, root, content, mode, re
     // Live reloads and ordinary edits must not reset the scroll position.
   }, [abs, documentId, root, ready, mode, history, sync, viewerRef]);
 
+  function prepareModeChange(next: ViewMode, lines: number) {
+    const viewer = viewerRef.current;
+    if (!ready || !viewer || !history.current || next === mode) return;
+    // Read the old DOM synchronously, before React replaces it. In split mode
+    // use the last pane the user scrolled even if the follower is still waiting.
+    const view = panes(viewer);
+    const current = resuming.current;
+    const anchor = current && !current.controller.signal.aborted ? current.anchor
+      : linked.current?.anchor(lines) ?? readAnchor(view.preview, view.editor?.mapping ?? null, lines);
+    pending.current = { visit: history.current, mode: next, anchor };
+    linked.current?.cancel();
+    current?.controller.abort();
+  }
+
   function navigate(move: () => void) {
+    pending.current = null;
+    resuming.current?.controller.abort();
+    linked.current?.cancel();
     const view = ready && viewerRef.current ? panes(viewerRef.current) : null;
     if (history.current) view?.capture(history.current);
     move();
@@ -135,6 +194,7 @@ export function useReading({ viewerRef, documentId, abs, root, content, mode, re
 
   return {
     getHeadings: outline,
+    prepareModeChange,
     focusSource() { if (viewerRef.current) panes(viewerRef.current).editor?.focusWhenReady(); },
     back() { if (history.canBack) navigate(() => history.move("back")); },
     forward() { if (history.canForward) navigate(() => history.move("forward")); },
