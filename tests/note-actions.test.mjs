@@ -20,6 +20,7 @@ const { FilePanel } = await vite.ssrLoadModule('/src/components/FilePanel.tsx');
 const { OpenFiles } = await vite.ssrLoadModule('/src/components/OpenFiles.tsx');
 const { FileSwitcher, OpenTabList } = await vite.ssrLoadModule('/src/components/FileSwitcher.tsx');
 const { EmptyWorkspace } = await vite.ssrLoadModule('/src/components/WorkspaceActions.tsx');
+const { groupVersions, RecoveryRecords } = await vite.ssrLoadModule('/src/components/RecoveryDialog.tsx');
 const { Outline } = await vite.ssrLoadModule('/src/components/Outline.tsx');
 const { SearchField, SearchPanel } = await vite.ssrLoadModule('/src/components/SearchPanel.tsx');
 const file = { name: 'A.md', abs: '/notes/A.md', content: 'A', version: 'a', editable: true, kind: 'markdown' };
@@ -193,6 +194,38 @@ test('switcher lists all open tabs in order, distinguishing duplicate names, dra
     assert.ok(rows[1].includes(`aria-label="${label(locale, 'md.unsaved')}"`));
     assert.match(rows[2], />pending\.md</);
     assert.doesNotMatch(rows[0] + rows[2], /aria-current|md-dirty-dot/);
+  }
+});
+
+test('recovery groups retained versions by path, preserving IDs and comparing to the previous backup', () => {
+  const entry = (id, path, time, size) => ({ id, path, time, size, kind: 'history', isDir: false });
+  const items = [entry('old', 'a/A.md', 1, 90), entry('latest', 'a/A.md', 4, 130),
+    entry('other', 'b/A.md', 3, 500), entry('middle', 'a/A.md', 2, 80)];
+  const groups = groupVersions(items);
+  assert.deepEqual(groups.map(group => group.path), ['a/A.md', 'b/A.md']);
+  assert.deepEqual(groups[0].versions.map(v => [v.id, v.ordinal, v.delta]), [
+    ['latest', 3, 50], ['middle', 2, -10], ['old', 1, undefined],
+  ]);
+  assert.equal(groups[1].versions[0].delta, undefined);
+  const html = renderToStaticMarkup(createElement(RecoveryRecords, { groups, locale: 'zh-CN', date: new Intl.DateTimeFormat('zh-CN') }));
+  assert.match(html, /<bdi>a\/A.md<\/bdi>.*#3 .*130 B \(\+50 B\).*<details><summary>更早的记录（2）.*#2 .*80 B \(-10 B\).*#1 .*90 B/);
+  assert.equal(html.match(/>恢复<\/button>/g).length, 4);
+  assert.doesNotMatch(html, /md-purge-action/);
+});
+
+test('repeated trash entries distinguish folders and keep their own purge actions without history deltas', () => {
+  const items = ['first', 'second', 'folder'].map((id, i) => ({ id, kind: 'trash', path: 'hardware', time: 5, size: 520, isDir: i === 2 }));
+  const groups = groupVersions(items);
+  assert.deepEqual(groups.map(group => group.path), ['hardware', 'hardware/']);
+  assert.deepEqual(groups[0].versions.map(v => v.id), ['first', 'second']);
+  assert.ok(groups[0].versions.every(v => v.delta === undefined));
+  for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru']) {
+    const html = renderToStaticMarkup(createElement(RecoveryRecords, { groups, locale, date: new Intl.DateTimeFormat(locale) }));
+    assert.equal(html.match(/md-purge-action/g).length, 3);
+    assert.match(html, /<details><summary>.*1.*<\/summary>/);
+    for (const key of ['md.recoveryDrafts', 'md.recoveryBackup', 'md.historyHint', 'md.trashHint', 'md.recoveryOlder', 'md.recoveryEmpty']) {
+      assert.notEqual(label(locale, key), key);
+    }
   }
 });
 

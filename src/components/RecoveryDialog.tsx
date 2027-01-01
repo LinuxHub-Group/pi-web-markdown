@@ -140,8 +140,63 @@ function writeError(locale: string, cause: unknown, fallback: string) {
   return cause instanceof Error && cause.message ? `${fallback}: ${cause.message}` : fallback;
 }
 
-function NameDialog({ locale, entry, onSubmit, onClose }: {
-  locale: string; entry?: RecoveryEntry; onSubmit: (name: string) => Promise<void>; onClose: () => void;
+type RecoveryVersion = RecoveryEntry & { ordinal: number; delta?: number };
+
+// Number only the retained records for this path, not application releases or
+// disk revisions. Keep the original ID for every restore and purge operation.
+export function groupVersions(entries: RecoveryEntry[]) {
+  const groups = new Map<string, RecoveryEntry[]>();
+  for (const entry of [...entries].sort((a, b) => b.time - a.time)) {
+    const path = entry.path + (entry.isDir ? "/" : "");
+    const group = groups.get(path);
+    if (group) group.push(entry);
+    else groups.set(path, [entry]);
+  }
+  return Array.from(groups, ([path, items]) => ({ path, versions: items.map((entry, i) => ({
+    ...entry, ordinal: items.length - i,
+    delta: entry.kind === "history" && items[i + 1] ? entry.size - items[i + 1].size : undefined,
+  })) }));
+}
+
+function versionInfo(entry: RecoveryVersion, date: Intl.DateTimeFormat, locale: string) {
+  const delta = entry.delta === undefined ? "" : ` (${entry.delta.toLocaleString(locale, { signDisplay: "exceptZero" })} B)`;
+  return `#${entry.ordinal} · ${date.format(entry.time)} · ${entry.size.toLocaleString(locale)} B${delta}`;
+}
+
+export function RecoveryRecords({ locale, groups, date, onRestore, onPurge }: {
+  locale: string; groups: ReturnType<typeof groupVersions>; date: Intl.DateTimeFormat;
+  onRestore: (entry: RecoveryVersion) => void; onPurge: (entry: RecoveryVersion) => void;
+}) {
+  return groups.map(({ path, versions }) => {
+    function row(entry: RecoveryVersion) {
+      const info = versionInfo(entry, date, locale);
+      return (
+        <div key={entry.id} className="md-recovery-row" role="group" aria-label={`${path} · ${info}`}>
+          <span className="md-recovery-meta">{info}</span>
+          <button type="button" className="md-confirm-btn" onClick={() => onRestore(entry)}>{label(locale, "md.restore")}</button>
+          {entry.kind === "trash" && (
+            <button type="button" className="md-confirm-btn md-purge-action" onClick={() => onPurge(entry)}>
+              {label(locale, "md.purgeItem")}
+            </button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <section className="md-recovery-group" key={path}>
+        <strong><bdi>{path}</bdi></strong>
+        {row(versions[0])}
+        {versions.length > 1 && <details>
+          <summary>{label(locale, "md.recoveryOlder").replace("{n}", (versions.length - 1).toLocaleString(locale))}</summary>
+          {versions.slice(1).map(row)}
+        </details>}
+      </section>
+    );
+  });
+}
+
+function NameDialog({ locale, entry, description, onSubmit, onClose }: {
+  locale: string; entry?: RecoveryEntry; description?: string; onSubmit: (name: string) => Promise<void>; onClose: () => void;
 }) {
   const base = entry ? getFileName(entry.path) : "";
   const dot = entry?.isDir ? -1 : base.lastIndexOf(".");
@@ -184,7 +239,9 @@ function NameDialog({ locale, entry, onSubmit, onClose }: {
 
   return (
     <Modal title={action} onClose={() => { if (!busy) onClose(); }}>
-      {entry && <div className="md-confirm-target">{entry.path}</div>}
+      {entry && <div className="md-confirm-target">{entry.path}{entry.isDir && "/"}
+        <div className="md-confirm-hint">{description}</div>
+      </div>}
       <p className="md-confirm-hint">
         {label(locale, "md.siblingNameHint")} {!entry && label(locale, "md.saveNoteHint")}
       </p>
@@ -214,11 +271,12 @@ export function RecoveryDialog(props: RecoveryProps) {
 
 function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onRestored, onClose }: RecoveryProps) {
   const [data, setData] = useState<RecoveryData | null>(null);
-  const [confirmation, setConfirmation] = useState<{ items: RecoveryEntry[]; all: boolean } | null>(null);
+  const [category, setCategory] = useState<"drafts" | "history" | "trash" | null>(null);
+  const [confirmation, setConfirmation] = useState<{ items: RecoveryVersion[]; all: boolean } | null>(null);
   const [purging, setPurging] = useState(false);
   const [lastPurge, setLastPurge] = useState<{ ids: Set<string>; error: string } | null>(null);
   const [error, setError] = useState("");
-  const [target, setTarget] = useState<RecoveryEntry | null>(null);
+  const [target, setTarget] = useState<RecoveryVersion | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const cancelPurge = useRef<HTMLButtonElement>(null);
   const prefix = rootPrefix(root);
@@ -261,7 +319,9 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
     }
   }
 
-  const trash = data?.entries.filter((entry) => entry.kind === "trash") ?? [];
+  const history = data?.entries.filter(entry => entry.kind === "history") ?? [];
+  const trashGroups = groupVersions(data?.entries.filter(entry => entry.kind === "trash") ?? []);
+  const trash = trashGroups.flatMap(group => group.versions);
   const bytes = trash.reduce((sum, entry) => sum + entry.size, 0);
   const purgeError = lastPurge?.error || (lastPurge && trash.some(({ id }) => lastPurge.ids.has(id))
     ? label(locale, "md.purgeFailed") : "");
@@ -271,17 +331,22 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
     .filter(({ abs }) => root && pathKey(abs).startsWith(prefix))
     .map((draft) => ({ ...draft, path: draft.abs.slice(prefix.length).replace(/\\/g, "/") }));
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
-  const details = (entry: RecoveryEntry) => (
-    <div className="md-recovery-meta">
-      {entry.path}{entry.isDir && "/"}
-      <small>{date.format(entry.time)} · {entry.size.toLocaleString(locale)} B</small>
-    </div>
-  );
+  const counts = { drafts: localDrafts.length, history: history.length, trash: trash.length };
+  const selected = category ?? (counts.drafts ? "drafts" : counts.history || !counts.trash ? "history" : "trash");
+  const describe = (entry: RecoveryVersion) => `${label(locale, entry.kind === "history" ? "md.recoveryBackup" : "md.trash")} · ${versionInfo(entry, date, locale)}`;
 
   return (
     <Modal wide title={label(locale, "md.recovery")} onClose={onClose}>
       <div className="md-confirm-sub" title={root}>{root}</div>
-      {data && (
+      <div className="md-recovery-categories" role="group" aria-label={label(locale, "md.recovery")}>
+        {(["drafts", "history", "trash"] as const).map(kind => (
+          <button key={kind} type="button" className="md-confirm-btn" aria-pressed={selected === kind}
+            onClick={() => { setCategory(kind); if (list.current) list.current.scrollTop = 0; }}>
+            {label(locale, kind === "drafts" ? "md.recoveryDrafts" : `md.${kind}`)} · {data || kind === "drafts" ? counts[kind] : "…"}
+          </button>
+        ))}
+      </div>
+      {data && selected === "trash" && (
         <div className="md-purge-summary">
           <span title={`${bytes.toLocaleString(locale)} / ${data.trashLimitBytes.toLocaleString(locale)} B`}>
             {label(locale, "md.trashUsage").replace("{count}", `${trash.length.toLocaleString(locale)} / ${data.trashLimitEntries.toLocaleString(locale)}`)}
@@ -301,10 +366,13 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
       {error ? <p role="alert" className="md-confirm-error">{label(locale, error)}</p>
         : !data && <p role="status" className="md-confirm-hint">{label(locale, "md.recoveryLoading")}</p>}
       <div className="md-recovery-list" ref={list}>
-        {localDrafts.length > 0 && <h3>{label(locale, "md.drafts")}</h3>}
-        {localDrafts.map((draft) => (
+        <p className="md-confirm-hint">{label(locale, selected === "drafts" ? "md.drafts" : selected === "history" ? "md.historyHint" : "md.trashHint")}</p>
+        {(data || selected === "drafts") && !counts[selected] && <p className="md-confirm-hint" role="status">{label(locale, "md.recoveryEmpty")}</p>}
+        {selected === "drafts" && localDrafts.map((draft) => (
           <div className="md-recovery-row" key={draft.key} role="group" aria-label={draft.path}>
-            <div className="md-recovery-meta">{draft.path}<small>{date.format(draft.time)}</small></div>
+            <div className="md-recovery-meta">{draft.path}
+              <small>{date.format(draft.time)}{draft.content && ` · ${draft.content.slice(0, 72).trim()}`}</small>
+            </div>
             <CopyDraft locale={locale} text={draft.content} />
             <button type="button" className="md-confirm-btn" onClick={() => { onOpenDraft(draft.key); onClose(); }}>
               {label(locale, "md.openDraft")}
@@ -312,26 +380,9 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
             <DiscardDraft locale={locale} path={draft.path} onDiscard={() => onDiscardDraft(draft.key)} />
           </div>
         ))}
-        {(["history", "trash"] as const).map((kind) => {
-          const items = kind === "trash" ? trash : data?.entries.filter((entry) => entry.kind === kind);
-          if (!items?.length) return null;
-          return (
-            <section key={kind}>
-              <h3>{label(locale, `md.${kind}`)}</h3>
-              {items.map((entry) => (
-                <div className="md-recovery-row" key={entry.id} role="group" aria-label={entry.path}>
-                  {details(entry)}
-                  <button type="button" className="md-confirm-btn" onClick={() => setTarget(entry)}>{label(locale, "md.restore")}</button>
-                  {kind === "trash" && (
-                    <button type="button" className="md-confirm-btn md-purge-action" onClick={() => setConfirmation({ items: [entry], all: false })}>
-                      {label(locale, "md.purgeItem")}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </section>
-          );
-        })}
+        {selected !== "drafts" && data && <RecoveryRecords key={selected} locale={locale} date={date}
+          groups={selected === "trash" ? trashGroups : groupVersions(history)} onRestore={setTarget}
+          onPurge={entry => setConfirmation({ items: [entry], all: false })} />}
       </div>
       <div className="md-confirm-actions">
         <button type="button" className="md-confirm-btn" onClick={onClose}>{label(locale, "md.close")}</button>
@@ -343,7 +394,9 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
             {label(locale, "md.purgeHint").replace("{n}", confirmation.items.length.toLocaleString(locale))}
           </p>
           <div className="md-purge-items">
-            {confirmation.items.map((entry) => <div key={entry.id} className="md-recovery-row">{details(entry)}</div>)}
+            {confirmation.items.map(entry => <div key={entry.id} className="md-recovery-row">
+              <div className="md-recovery-meta">{entry.path}{entry.isDir && "/"}<small>{describe(entry)}</small></div>
+            </div>)}
           </div>
           <div className="md-confirm-actions">
             <button type="button" ref={cancelPurge} className="md-confirm-btn" disabled={purging} onClick={() => setConfirmation(null)}>{label(locale, "md.cancel")}</button>
@@ -352,7 +405,7 @@ function RecoveryCenter({ locale, root, drafts, onOpenDraft, onDiscardDraft, onR
         </Modal>
       )}
       {target && (
-        <NameDialog locale={locale} entry={target} onClose={() => setTarget(null)} onSubmit={async (name) => {
+        <NameDialog locale={locale} entry={target} description={describe(target)} onClose={() => setTarget(null)} onSubmit={async (name) => {
           const result = await fileRequest<{ path: string }>("/api/restore", { root, id: target.id, name });
           if (!list.current) return; // The root may have changed while restoring.
           onRestored(result.path.replace(/\\/g, "/"), target.isDir);
