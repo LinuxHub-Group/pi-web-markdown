@@ -1,25 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 import { getFileIcon } from "./FileIcons";
+import { canSaveTab, tabIsDirty, type OpenTab } from "@/lib/documents";
 import { label } from "@/lib/ui-labels";
 
 export interface TabStatus {
   dirty: boolean;
   canSave: boolean;
-}
-
-/** One modified-file marker for the current title and both kinds of sidebar row. */
-export function SaveMarker({ canSave, onSave, locale, saving = false, conflict = false }: {
-  canSave: boolean;
-  onSave: () => void;
-  locale: string;
   saving?: boolean;
   conflict?: boolean;
-}) {
+}
+
+export function tabStatus(tab: OpenTab): TabStatus {
+  return { dirty: tabIsDirty(tab), canSave: canSaveTab(tab), saving: tab.saving, conflict: !!tab.conflict };
+}
+
+type RowActions = TabStatus & {
+  onSave: () => void;
+  onClose: () => void;
+  locale: string;
+  active: boolean;
+  name: string;
+};
+
+function SaveMarker({ canSave, onSave, locale, active, name, saving = false, conflict }: RowActions) {
   const title = label(locale, saving ? "md.saving" : conflict ? "md.saveBlocked" : canSave ? "md.saveFile" : "md.unsaved");
   return (
     <button type="button" className="md-tab-action md-tab-save" disabled={!canSave}
-      title={canSave ? `${title} (Ctrl+S)` : title} aria-label={title} aria-busy={saving}
-      aria-keyshortcuts={canSave ? "Control+s Meta+s" : undefined}
+      title={canSave && active ? `${title} (Ctrl+S)` : title} aria-label={`${title}: ${name}`} aria-busy={saving}
+      aria-keyshortcuts={canSave && active ? "Control+s Meta+s" : undefined}
       onMouseDown={event => event.preventDefault()} onClick={onSave}>
       <span className="md-tab-m" aria-hidden="true">M</span>
       <svg className="md-tab-save-icon" width="14" height="14" viewBox="0 0 24 24" fill="none"
@@ -32,11 +40,8 @@ export function SaveMarker({ canSave, onSave, locale, saving = false, conflict =
   );
 }
 
-export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatus & {
-  onSave: () => void;
-  onClose: () => void;
-  locale: string;
-}) {
+export function TabActions(props: RowActions) {
+  const { dirty, onClose, locale, name } = props;
   const [confirming, setConfirming] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancel = () => {
@@ -76,12 +81,12 @@ export function TabActions({ dirty, canSave, onSave, onClose, locale }: TabStatu
   }
   return (
     <>
-      {dirty && <SaveMarker canSave={canSave} locale={locale} onSave={onSave} />}
+      {dirty && <SaveMarker {...props} />}
       <button
         type="button"
         className="md-tab-action md-tab-close"
         title={closeTitle}
-        aria-label={closeTitle}
+        aria-label={`${closeTitle}: ${name}`}
         ref={closeButton}
         onClick={() => {
           if (dirty) setConfirming(true);
@@ -134,8 +139,8 @@ export function OpenFiles({ files, activeKey, onActivate, onClose, onSave, local
               <span className="md-tree-name">{item.name}</span>
             </button>
             <TabActions
-              dirty={item.dirty}
-              canSave={item.canSave}
+              dirty={item.dirty} canSave={item.canSave} saving={item.saving} conflict={item.conflict}
+              active={active} name={item.abs}
               onSave={() => onSave(item.key)}
               onClose={() => onClose(item.key)}
               locale={locale}

@@ -9,7 +9,7 @@ import { assetPayload } from "@/lib/attachments";
 import { SearchField, SearchPanel } from "@/components/SearchPanel";
 import { useI18n } from "@/hooks/useI18n";
 import { useDocuments } from "@/hooks/useDocuments";
-import { canSaveTab, documentString, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
+import { documentString, editTab, recoveredTab, tabIsDirty, type OpenTab } from "@/lib/documents";
 import { discardDraft, listDrafts, type Draft } from "@/lib/drafts";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { ConflictBar, RecoveryDialog } from "@/components/RecoveryDialog";
@@ -17,7 +17,7 @@ import { label } from "@/lib/ui-labels";
 import { DeleteDialog } from "@/components/DeleteDialog";
 import { EntryDialog } from "@/components/EntryDialog";
 import { FilePanel } from "@/components/FilePanel";
-import { OpenFiles, type OpenFileItem, type TabStatus } from "@/components/OpenFiles";
+import { OpenFiles, tabStatus, type OpenFileItem, type TabStatus } from "@/components/OpenFiles";
 import { FileSwitcher } from "@/components/FileSwitcher";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
@@ -690,7 +690,10 @@ export function App() {
       const create = creationShortcut(event);
       if (!create && (event.shiftKey || event.key.toLowerCase() !== "s")) return;
       event.preventDefault();
-      if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
+      // The file switcher is non-modal. Ctrl+S still targets the active note,
+      // never the background row under the pointer or keyboard focus.
+      if (document.querySelector('dialog[open], [role="dialog"]:not(.md-tab-list), [role="alertdialog"]')) return;
+      if (create && document.querySelector(".md-tab-list")) return;
       const tab = tabsRef.current.find(item => item.key === activeKeyRef.current);
       if (create) {
         const root = rootDirRef.current;
@@ -941,9 +944,6 @@ export function App() {
 
   // Tabs inside the open folder are represented by their row in the file tree;
   // the "open files" section only lists tabs from outside the folder.
-  const tabStatus = (tab: OpenTab): TabStatus => ({
-    dirty: tabIsDirty(tab), canSave: canSaveTab(tab),
-  });
   const treeOpenFiles: Record<string, TabStatus> = {};
   if (folderOpen) {
     for (const tab of tabs) {
@@ -1337,11 +1337,11 @@ export function App() {
               <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>
-          <FileSwitcher tabs={tabs} activeKey={activeKey} locale={locale} onActivate={activateTab} />
+          <FileSwitcher tabs={tabs} activeKey={activeKey} locale={locale} onActivate={activateTab} onSave={saveTab} onClose={closeTab} />
           <div className="md-topbar-path">
             {file && activeTab ? (
               <>
-                <NoteTitle tab={activeTab} locale={locale} onSave={() => void saveTab(activeTab.key)} />
+                <NoteTitle tab={activeTab} locale={locale} />
                 {!editable && <span className="md-readonly-label" title={readOnlyHint}>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                     <rect x="4" y="10" width="16" height="11" rx="2" /><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3" />

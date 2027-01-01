@@ -34,15 +34,20 @@
 }
 
 .md-tab-choice {
-  width: 100%;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 6px 6px 6px 10px;
+  border-radius: inherit;
   text-align: start;
   background: transparent;
   border: none;
   cursor: pointer;
 }
 .md-tab-choice > svg { flex: none; }
+.md-tab-list .md-tree-row:has(.md-tab-confirm) .md-tab-choice { flex-basis: 100%; }
 .md-tab-info { display: grid; flex: 1; min-width: 0; }
 .md-tab-directory {
   /* Clip the start of long paths so sibling directories stay distinguishable. */

@@ -1114,14 +1114,6 @@ pre.md-disk-text {
 .md-start-action kbd { font: 12px var(--font-mono); }
 .md-app :is(.md-sidebar, .md-topbar, .md-empty) button:enabled:active { filter: brightness(0.92); }
 
-.md-dirty-dot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warning, #d97706);
-}
-
 .md-save-status {
   padding: 5px 12px;
   color: var(--warning);

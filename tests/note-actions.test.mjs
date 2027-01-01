@@ -36,8 +36,11 @@ function renderTools(tab, preferred = 'split') {
     wrapLines: tab.wrapLines ?? wrapsByDefault(tab.file), viewerRef: { current: null }, getHeadings: () => [],
   }));
 }
-const renderTitle = tab => renderToStaticMarkup(createElement(NoteTitle, { tab, locale: 'zh-CN', onSave() {} }));
-const render = (tab, mode) => renderTitle(tab) + renderTools(tab, mode);
+const renderTitle = tab => renderToStaticMarkup(createElement(NoteTitle, { tab, locale: 'zh-CN' }));
+const renderList = tab => renderToStaticMarkup(createElement(OpenTabList, {
+  id: 'list', tabs: [tab], activeKey: tab.key, locale: 'zh-CN', onSave() {}, onClose() {}, onActivate() {},
+}));
+const render = (tab, mode) => renderTitle(tab) + renderTools(tab, mode) + renderList(tab);
 const saveButton = html => html.match(/<button [^>]*class="md-tab-action md-tab-save"[^>]*>/)?.[0];
 const wrapButton = html => html.match(/<button [^>]*md-wrap-toggle[^>]*>/)?.[0];
 
@@ -50,7 +53,7 @@ test('toolbar: outline, wrap and view modes keep their slots with no separate sa
       assert.match(buttons[0], /aria-label="文档大纲".*disabled/);
       assert.equal(buttons[1], wrapButton(html));
       assert.equal(buttons[1].includes('disabled'), mode === 'preview');
-      assert.deepEqual(buttons.slice(2, 5).map(button => button.match(/aria-label="([^"]+)"/)[1]), ['预览', '源码', '分栏']);
+      assert.deepEqual(buttons.slice(2, 5).map(button => button.match(/aria-label="([^"]+)"/)[1]), ['预览', '分栏', '源码']);
       assert.doesNotMatch(html, /md-save-slot|md-save-button|md-tab-save/);
     }
   }
@@ -61,26 +64,25 @@ test('toolbar: all three modes stay available, save is discoverable without open
     const html = render(edited, mode);
     assert.match(html, new RegExp(`aria-label="${title}" aria-pressed="true"[^>]*><svg [^>]*aria-hidden="true".*?<span>${title}</span></button>`));
     assert.equal(html.match(/class="file-viewer-mode-button"/g).length, 3);
-    assert.match(saveButton(html), /aria-label="保存文件"/);
+    assert.match(saveButton(html), /aria-label="保存文件: \/notes\/A.md"/);
     assert.doesNotMatch(saveButton(html), /disabled/);
     assert.match(wrapButton(html), new RegExp(`aria-pressed="${mode !== 'preview'}"`));
   }
 });
 
-test('the filename and sidebar share a clickable M only while the document is dirty', () => {
-  assert.equal(saveButton(renderTitle(original)), undefined);
-  assert.equal(saveButton(renderTitle(editTab(edited, file.content))), undefined);
-  const title = renderTitle(edited);
-  assert.match(title, /A\.md<\/strong><button [^>]*md-tab-save[^>]*><span [^>]*>M<\/span><svg class="md-tab-save-icon"/);
-  assert.match(saveButton(title), /保存文件 \(Ctrl\+S\)/);
+test('only the switcher and sidebar have a clickable M; the title keeps an accessible status', () => {
+  for (const tab of [original, edited, saving, saved]) assert.doesNotMatch(renderTitle(tab), /<button|>M<|md-tab-save/);
+  assert.match(renderTitle(edited), /A\.md<\/strong><span class="sr-only" role="status">未保存/);
+  assert.equal(saveButton(renderList(editTab(edited, file.content))), undefined);
+  assert.match(saveButton(renderList(edited)), /保存文件 \(Ctrl\+S\)/);
   const row = { dirty: true, canSave: true };
   const loose = renderToStaticMarkup(createElement(OpenFiles, { locale: 'zh-CN', files: [{ ...row, key: 'A', ...file }] }));
   const tree = renderToStaticMarkup(createElement(FilePanel, {
     entries: [{ type: 'file', name: file.name, path: file.name }], locale: 'zh-CN', rootName: 'notes',
     expanded: new Set(), filter: '', openFiles: { [file.name]: row }, onCreateRoot() {},
   }));
-  for (const html of [loose, tree]) {
-    assert.equal(saveButton(html), saveButton(title));
+  for (const html of [loose, tree, renderList(edited)]) {
+    assert.match(saveButton(html), /aria-label="保存文件:/);
     assert.match(html, /class="md-tab-m"[^>]*>M<\/span>/);
   }
 });
@@ -174,24 +176,34 @@ test('desktop sidebar starts with one Files toolbar, without an outline or perma
   }
 });
 
-test('switcher lists all open tabs in order, distinguishing duplicate names, drafts and the current tab', () => {
+test('switcher gives each file a separate close button and keeps order, highlight and draft status', () => {
   const tabs = [
     { ...original, key: 'a' },
     { ...edited, key: 'b', id: 'other', abs: '/external/A.md', file: { ...file, abs: '/external/A.md' } },
     { ...original, key: 'c', id: 'pending', abs: '/notes/pending.md', file: null, loading: true },
   ];
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru']) {
-    const props = { locale, tabs, activeKey: 'b', onActivate() {} };
+    const props = { locale, tabs, activeKey: 'b', onActivate() {}, onSave() {}, onClose() {} };
     const trigger = renderToStaticMarkup(createElement(FileSwitcher, props));
     assert.notEqual(label(locale, 'md.switchFile'), 'md.switchFile');
     assert.ok(trigger.includes(`aria-label="${label(locale, 'md.switchFile')}"`));
     assert.doesNotMatch(trigger, /disabled|role="dialog"/);
     const html = renderToStaticMarkup(createElement(OpenTabList, { ...props, id: 'list' }));
-    const rows = html.match(/<button .*?<\/button>/g);
+    const rows = html.match(/<div class="md-tree-row[^>]*>.*?<\/div>/g);
     assert.equal(rows.length, 3);
+    rows.forEach((row, i) => {
+      assert.equal(row.match(/<button /g).length, i === 1 ? 3 : 2);
+      assert.match(row, /class="md-tab-choice".*<\/button><button [^>]*md-tab-close/);
+      assert.ok(row.includes(`aria-label="${label(locale, 'md.closeFile')}: ${tabs[i].abs}"`));
+      assert.doesNotMatch(row, /md-dirty-dot/);
+      assert.equal(!!saveButton(row), i === 1);
+    });
     assert.match(rows[0], />A\.md<.*>\/notes</);
-    assert.match(rows[1], /aria-current="true".*>A\.md<.*>\/external</);
-    assert.ok(rows[1].includes(`aria-label="${label(locale, 'md.unsaved')}"`));
+    assert.match(rows[1], /md-tree-row is-active.*aria-current="true".*>A\.md<.*>\/external</);
+    assert.doesNotMatch(rows[1].split('</button>')[0], /md-tab-info.*<svg/);
+    assert.ok(rows[1].includes(`aria-label="${label(locale, 'md.saveFile')}: /external/A.md"`));
+    const background = renderToStaticMarkup(createElement(OpenTabList, { ...props, activeKey: 'a', id: 'list' }));
+    assert.doesNotMatch(saveButton(background), /disabled|Ctrl\+S|aria-keyshortcuts/);
     assert.match(rows[2], />pending\.md</);
     assert.doesNotMatch(rows[0] + rows[2], /aria-current|md-dirty-dot/);
   }

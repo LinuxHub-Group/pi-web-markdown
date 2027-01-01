@@ -1,6 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { canSaveTab, tabIsDirty, type OpenTab } from "@/lib/documents";
-import { SaveMarker } from "./OpenFiles";
+import { tabIsDirty, type OpenTab } from "@/lib/documents";
 import { editableNote, needsSafeWrap, readOnlyMessage } from "@/lib/notes";
 import { label } from "@/lib/ui-labels";
 import type { ViewMode } from "@/types";
@@ -87,16 +86,14 @@ function QuickOutline({ locale, viewerRef, getHeadings, onJump, mode, enabled }:
   );
 }
 
-export function NoteTitle({ tab, locale, onSave }: { tab: OpenTab; locale: string; onSave: () => void }) {
+export function NoteTitle({ tab, locale }: { tab: OpenTab; locale: string }) {
   if (!tab.file) return null;
   const dirty = tabIsDirty(tab);
   return (
     <>
       <strong title={tab.file.abs}>{tab.file.name}</strong>
-      {dirty && <SaveMarker locale={locale} canSave={canSaveTab(tab)} saving={tab.saving}
-        conflict={!!tab.conflict} onSave={onSave} />}
       <span className="sr-only" role="status">
-        {tab.saving ? label(locale, "md.saving") : !dirty && tab.saveFeedback?.saved ? label(locale, "md.saved") : null}
+        {tab.saving ? label(locale, "md.saving") : dirty ? label(locale, "md.unsaved") : tab.saveFeedback?.saved ? label(locale, "md.saved") : null}
       </span>
     </>
   );
@@ -128,7 +125,7 @@ export function NoteActions({ tab, mode, locale, previewLabel, wrapLines, onWrap
         </svg>
       </button>
       <div className="file-viewer-mode-switch" role="group" aria-label={label(locale, "md.viewMode")} title={hint}>
-        {(["preview", "source", "split"] as const).map(item => {
+        {(["preview", "split", "source"] as const).map(item => {
           const name = item === "preview" ? previewLabel : label(locale, item === "source" ? "md.sourceMode" : "md.splitMode");
           const detail = item === "preview" ? "" : label(locale, item === "split" ? "md.splitModeHint" : "md.sourceModeHint");
           return <button key={item} type="button" className="file-viewer-mode-button" disabled={!editable}

@@ -160,8 +160,7 @@ function TreeRows({
             <RowMenu node={node} locale={locale} open={onRowContextMenu} />
             {opened && (
               <TabActions
-                dirty={opened.dirty}
-                canSave={opened.canSave}
+                {...opened} active={active} name={node.path}
                 onSave={() => onSave(node.path)}
                 onClose={() => onClose(node.path)}
                 locale={locale}
