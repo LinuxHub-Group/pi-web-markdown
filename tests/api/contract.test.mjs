@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, readdir, stat, symlink, truncate, unlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, symlink, truncate, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { buffer, json as parseJSON } from "node:stream/consumers";
 import test from "node:test";
@@ -40,6 +40,162 @@ test("info, tree and file: copied samples, UTF-8 paths, distinct same-name notes
   assert.equal((await read("README.md")).content, readme.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"));
   await read(folder.path, 400);
   await read("missing.md", 404);
+});
+
+const directoryUrl = (root, path = "") => `directory?${new URLSearchParams({ root, path })}`;
+const namesUrl = (root, q = "", first = false) => `names?${new URLSearchParams({ root, q, first })}`;
+const treeFile = path => ({ type: "file", path, name: basename(path) });
+const treeDir = (path, children) => ({ type: "dir", path, name: basename(path), ...(children && { children }) });
+
+test("directory: one level only, root-relative paths, files before folders and natural ordering", async t => {
+  const { root, json } = await fixture(t);
+  const parent = "中文 目录/层 #1";
+  await mkdir(join(root, parent));
+  for (const dir of ["a10", "A2"]) await mkdir(join(root, parent, dir));
+  for (const path of ["Z10.md", "z2.txt", "a10/child.md"]) await writeFile(join(root, parent, path), "");
+  const top = await json(directoryUrl(posix(root)));
+  assert.equal(top.root, root);
+  assert.ok(top.entries.every(e => !e.path.includes("/") && !("children" in e) && !("size" in e)));
+  assert.deepEqual(top.entries.find(e => e.path === "中文 目录"), treeDir("中文 目录"));
+  assert.ok(!top.entries.some(e => e.name.startsWith(".")));
+  assert.deepEqual(await json(directoryUrl(root, parent)), { root, entries: [
+    treeFile(`${parent}/z2.txt`), treeFile(`${parent}/Z10.md`), treeDir(`${parent}/A2`), treeDir(`${parent}/a10`),
+  ] });
+  assert.deepEqual(await json(directoryUrl(root, `${parent}/A2`)), { root, entries: [] });
+  await json(directoryUrl(root, note), undefined, 400, "invalid_path");
+  await json(directoryUrl(root, "missing"), undefined, 404, "not_found");
+});
+
+test("names: scan unopened folders; match filenames, relative paths and whole subtrees", async t => {
+  const { root, json } = await fixture(t);
+  const folder = "中文 目录", dir = `${folder}/Shelf`, nested = `${dir}/未展开`;
+  const path = `${nested}/Probe.PDF`;
+  await mkdir(join(root, nested), { recursive: true });
+  await mkdir(join(root, dir, "empty"));
+  await writeFile(join(root, path), "");
+  await writeFile(join(root, dir, "other.txt"), "");
+  const branch = children => treeDir(folder, [treeDir(dir, children)]);
+  const leaf = treeDir(nested, [treeFile(path)]);
+  const search = q => json(namesUrl(posix(root), q));
+  assert.deepEqual(await search("  pRoBe.p  "), { root, entries: [branch([leaf])] });
+  assert.deepEqual(await search("ELf/未"), { root, entries: [branch([leaf])] });
+  const subtree = [treeFile(`${dir}/other.txt`), treeDir(`${dir}/empty`, []), leaf];
+  assert.deepEqual(await search("sHELF"), { root, entries: [branch(subtree)] });
+  assert.deepEqual((await search("")).entries.find(e => e.path === folder).children.find(e => e.path === dir),
+    treeDir(dir, subtree));
+  assert.deepEqual((await search("同名.md")).entries, [treeFile("同名.md"), treeDir(folder, [treeFile(note)])]);
+  await unlink(join(root, path));
+  assert.deepEqual(await search("probe.pdf"), { root, entries: [] });
+});
+
+test("names first: flat startup choice in the first folder with files, not the entire tree", async t => {
+  const { next, root, switchRoot, json } = await fixture(t);
+  const first = async (root, path) => assert.deepEqual(await json(namesUrl(root, "", true)),
+    { root, entries: path ? [treeFile(path)] : [] });
+  await first(root, "README.md");
+  await switchRoot();
+  await unlink(join(next, "新.md"));
+  for (const path of ["part1", "Part2/子目录", "part10", "node_modules"]) {
+    await mkdir(join(next, path), { recursive: true });
+  }
+  await writeFile(join(next, "part1/.hidden.md"), "");
+  await writeFile(join(next, "node_modules/README.md"), "");
+  await first(next);
+  for (const path of ["part10/README.md", "Part2/子目录/info.txt", "Part2/子目录/a10.md", "Part2/子目录/A2.mdx",
+    "Part2/子目录/Readme.MD", "Part2/other.txt", "root.txt"]) {
+    await writeFile(join(next, path), "");
+    await first(next, path);
+  }
+});
+
+test("directory and names: hidden and ignored branches cannot be listed or reached by path", async t => {
+  const { root, standalone, json } = await fixture(t);
+  const parent = "中文 目录";
+  for (const dir of [".cache", "node_modules", "System Volume Information"]) {
+    await mkdir(join(root, parent, dir, "child"), { recursive: true });
+    await writeFile(join(root, parent, dir, "child/forbidden.md"), "");
+    await json(directoryUrl(root, `${parent}/${dir}/child`), undefined, 403, "forbidden");
+  }
+  await writeFile(join(root, parent, ".forbidden.md"), "");
+  assert.deepEqual((await json(directoryUrl(root, parent))).entries.map(e => e.path), [note, image]);
+  assert.deepEqual((await json(namesUrl(root, "forbidden"))).entries, []);
+  for (const path of [".", "..", "../独立", "assets/..", "assets//x", "/assets", "\\assets", "assets\\child",
+    "C:/windows", "C:child", "//host/share", "node_modules", ".hidden", root, standalone, join(root, parent)]) {
+    await json(directoryUrl(root, path), undefined, 403, "forbidden");
+  }
+});
+
+test("directory and names: reject links and junctions, including aliases of allowed folders", async t => {
+  const { root, standalone, json } = await fixture(t);
+  for (const [alias, target] of [["alias-inside", join(root, "中文 目录")], ["alias-outside", standalone]]) {
+    await mkdir(join(target, "child"));
+    try {
+      await symlink(target, join(root, alias), process.platform === "win32" ? "junction" : "dir");
+    } catch (err) {
+      if (["EPERM", "ENOTSUP", "EACCES"].includes(err.code)) return t.skip(`directory link: ${err.code}`);
+      throw err;
+    }
+    for (const path of [alias, `${alias}/child`]) await json(directoryUrl(root, path), undefined, 403, "forbidden");
+  }
+  assert.ok(!(await json(directoryUrl(root))).entries.some(e => e.path.startsWith("alias-")));
+  assert.deepEqual((await json(namesUrl(root, "alias-"))).entries, []);
+  assert.deepEqual((await json(namesUrl(root, "独立"))).entries, []);
+});
+
+test("directory and names: explicit current root required even for desktop grants and stale requests", async t => {
+  const { json, root, standalone, next, switchRoot } = await fixture(t);
+  for (const url of ["directory?path=", "names?q=x", directoryUrl("."), namesUrl("")]) {
+    await json(url, undefined, 400, "invalid_path");
+  }
+  const reject = async root => {
+    for (const url of [directoryUrl(root), namesUrl(root, "新"), namesUrl(root, "", true)]) {
+      await json(url, undefined, 409, "root_changed");
+    }
+  };
+  await reject(standalone);
+  await reject(next);
+  await switchRoot();
+  await reject(root);
+  for (const url of [directoryUrl(next), namesUrl(next, "新")]) {
+    assert.deepEqual(await json(url), { root: next, entries: [treeFile("新.md")] });
+  }
+});
+
+if (rust) test("directory and names: a desktop single-file parent grants no library listing", async t => {
+  const { root, json } = await fixture(t, { single: true });
+  for (const url of [directoryUrl(root), namesUrl(root, "同名"), namesUrl(root, "", true)]) {
+    await json(url, undefined, 403, "forbidden");
+  }
+});
+
+// Keep this fixture below host path limits; Windows long paths are opt-in.
+if (process.platform !== "win32") test("names: explicit depth failure, shallow browsing and startup still work", async t => {
+  const { root, json } = await fixture(t);
+  const deep = Array(128).fill("d").join("/");
+  await mkdir(join(root, deep), { recursive: true });
+  await writeFile(join(root, deep, "bottom.md"), "");
+  let { entries } = await json(namesUrl(root, "bottom.md"));
+  for (let i = 0; i < 128; i++) entries = entries[0].children;
+  assert.deepEqual(entries, [treeFile(`${deep}/bottom.md`)]);
+  await mkdir(join(root, deep, "deeper"));
+  await json(namesUrl(root, "bottom.md"), undefined, 413, "too_deep");
+  assert.ok((await json(directoryUrl(root))).entries.some(e => e.path === "d"));
+  assert.deepEqual((await json(namesUrl(root, "", true))).entries, [treeFile("README.md")]);
+});
+
+test("directory and names: a flat folder beyond 20,000 files remains complete and searchable", async t => {
+  const { root, json } = await fixture(t);
+  const dir = "flat", count = 20_001;
+  await mkdir(join(root, dir));
+  await Promise.all(Array.from({ length: 32 }, async (_, start) => {
+    for (let i = start; i < count; i += 32) await writeFile(join(root, dir, `note${i}.md`), "");
+  }));
+  const tail = treeFile(`${dir}/note20000.md`);
+  const direct = (await json(directoryUrl(root, dir))).entries;
+  assert.equal(direct.length, count);
+  assert.deepEqual(direct.at(-1), tail);
+  assert.deepEqual((await json(namesUrl(root, dir))).entries, [treeDir(dir, direct)]);
+  assert.deepEqual((await json(namesUrl(root, "NOTE20000"))).entries, [treeDir(dir, [tail])]);
 });
 
 test("files: relative SVG, encoded segments, byte ranges and missing asset", async (t) => {
@@ -244,6 +400,8 @@ test("file: canonical targets determine editability, not the name of a link", as
     if (["EPERM", "ENOTSUP", "EACCES"].includes(err.code)) return t.skip(`symlink: ${err.code}`);
     throw err;
   }
+  assert.ok(!(await json(directoryUrl(root))).entries.some(e => e.name.startsWith("alias.")));
+  assert.deepEqual((await json(namesUrl(root, "alias."))).entries, []);
   const text = await read("alias.md");
   assert.equal(text.path, "记录.txt");
   assert.equal(text.editable, false);
@@ -409,6 +567,8 @@ test("outside the library: canonical paths through a link stay forbidden", async
     throw err;
   }
   await read(path, 403);
+  assert.ok(!(await json(directoryUrl(root))).entries.some(e => e.path === path));
+  assert.deepEqual((await json(namesUrl(root, path))).entries, []);
   assert.equal((await http(media(path))).statusCode, 403);
   await json("file", { path, content: "修改" }, 403);
   await json("delete", { path }, 403, "forbidden");
@@ -652,7 +812,6 @@ test("search: unopened Markdown, literal terms, Unicode snippets and fresh disk 
 
 test("search: skip hidden and ignored directories, oversized, binary and invalid UTF-8 notes", async (t) => {
   const { root, json } = await fixture(t);
-  const { mkdir } = await import("node:fs/promises");
   const q = "不应列出的词";
   const initial = await json(searchUrl(q));
   for (const dir of [".cache", "node_modules"]) {

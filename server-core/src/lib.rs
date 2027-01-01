@@ -1,6 +1,7 @@
 //! Local file service and HTTP/SSE routes shared by the browser and desktop hosts.
 
 mod attachments;
+mod directory;
 pub mod dropped;
 mod recovery;
 #[cfg(any(windows, test))]
@@ -1670,6 +1671,8 @@ fn router(state: Arc<ServerState>) -> Router {
     let save_limit = DefaultBodyLimit::max(48 * 1024 * 1024);
     app.route("/api/info", get(api_info))
         .route("/api/tree", get(api_tree))
+        .route("/api/directory", get(directory::api_directory))
+        .route("/api/names", get(directory::api_names))
         .route("/api/search", get(search::api_search))
         .route("/api/file", get(api_read_file).merge(write_route(api_write_file, false).layer(save_limit)))
         .route("/api/mkdir", mutation(|s, p| create_entry(s, p, true)))
