@@ -262,7 +262,9 @@ test('file menu: direct actions on folder and file rows, native absolute paths a
   }));
   assert.equal(html.match(/aria-haspopup="menu"/g).length, 3);
   const rootRow = html.split('</div>')[0];
-  assert.match(rootRow, /KB<\/span><\/button>.*aria-label="新建笔记".*aria-label="新建文件夹".*aria-label="更多操作: KB"/);
+  assert.match(rootRow, /class="md-tree-heading".*KB<\/span><\/span>.*aria-label="新建笔记".*aria-label="新建文件夹".*aria-label="更多操作: KB"/);
+  assert.doesNotMatch(rootRow, /aria-expanded|md-chevron|md-tree-link/);
+  assert.match(html, /aria-expanded="true"[^>]*>.*class="md-chevron"/);
   assert.equal(rootRow.match(/class="md-row-menu"/g).length, 3);
   assert.match(html, /更多操作: FOC, rev.2.md/);
   assert.doesNotMatch(html, /role="button"/);

@@ -15,9 +15,11 @@
 .md-app {
   --top-bar-height: 48px;
   --md-control: 32px;
-  --md-row: 30px;
+  --md-row: 24px;
   --md-action: 24px;
-  --md-indent: 14px;
+  --md-indent: 12px;
+  --md-tree-inset: 6px;
+  --md-tree-gap: 4px;
   --md-selection: color-mix(in srgb, var(--accent) 11%, var(--bg-panel));
   display: flex;
   width: 100%;
@@ -137,7 +139,7 @@
 .md-tree-scroll {
   flex: 1;
   min-height: 0;
-  padding: 4px 8px 12px;
+  padding: 4px 6px 8px;
   overflow-x: hidden;
   overflow-y: auto;
 }
@@ -153,14 +155,18 @@
   user-select: none;
 }
 
+.md-tree-heading,
 .md-tree-link {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: var(--md-tree-gap);
   min-height: var(--md-row);
   min-width: 0;
-  padding: 0 0 0 8px;
+  padding: 0 0 0 var(--md-tree-inset);
+}
+
+.md-tree-link {
   border: none;
   border-radius: inherit;
   background: transparent;
@@ -169,9 +175,9 @@
   cursor: pointer;
 }
 
-.md-tree-link > :not(.md-tree-name) { flex: none; }
-/* Reserve the root folder's chevron slot for standalone files. */
-.md-open-row .md-tree-link::before { content: ""; flex: 0 0 10px; }
+:is(.md-tree-heading, .md-tree-link) > :not(.md-tree-name) { flex: none; }
+/* Use the indentation for the chevron, keeping sibling icons in one column. */
+.md-tree-link .md-chevron { margin-left: calc(-10px - var(--md-tree-gap)); }
 .md-tree-root .md-tree-name { font-weight: 600; }
 .md-outline-item { cursor: pointer; }
 
@@ -640,8 +646,8 @@ pre.md-disk-text {
 }
 
 .md-side-section + .md-side-section {
-  margin-top: 6px;
-  padding-top: 2px;
+  margin-top: 3px;
+  padding-top: 3px;
   border-top: 1px solid var(--border);
 }
 

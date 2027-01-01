@@ -118,7 +118,7 @@ function TreeRows({
   const [focused, setFocused] = useState<string | null>(null);
   const virtual = rows.length > TREE_WINDOW_THRESHOLD;
 
-  // The first row is the destination of ArrowDown from the root. Preserve focus and
+  // ArrowDown from the last standalone file enters the first row. Preserve focus and
   // TabActions' local confirmation state across scrolls without pinning the intervening rows.
   const pinned = useMemo(() => {
     const indices = [0];
@@ -162,7 +162,7 @@ function TreeRows({
     cursor = index + 1;
     const { node, depth, open } = rows[index];
     const file = node.type === "file";
-    const pad = `calc(${file ? 24 : 8}px + ${Math.min(depth, 6)} * var(--md-indent))`;
+    const pad = `calc(var(--md-tree-inset) + ${Math.min(depth, 6)} * var(--md-indent))`;
     const active = file && activePath === node.path;
     const opened = file ? openFiles[node.path] : undefined;
     content.push(
@@ -181,7 +181,7 @@ function TreeRows({
             if (!virtual || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
             if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
             const next = index + (event.key === "ArrowDown" ? 1 : -1);
-            if (next < 0) return; // App moves up to the root and the OpenFiles section.
+            if (next < 0) return; // App moves up to standalone files or the search control.
             event.preventDefault();
             event.stopPropagation();
             if (next < rows.length) focusRow(next);
@@ -204,12 +204,9 @@ function TreeRows({
 export function FilePanel(props: FilePanelProps) {
   const { entries, filter, loading, error, locale, labels, rootName, onRowContextMenu, onCreateRoot } = props;
   const query = filter.trim();
-  const [rootCollapsed, setRootCollapsed] = useState(false);
-  const rootOpen = !rootCollapsed || query.length > 0;
   let body: ReactNode;
   if (error && entries.length === 0) body = null;
   else if (loading && entries.length === 0) body = <div className="md-tree-note">{labels.loading}</div>;
-  else if (!rootOpen) body = null;
   else if (query && entries.length === 0) body = <div className="md-tree-note" role="status">{labels.noMatches}</div>;
   else if (entries.length === 0) body = <div className="md-tree-note">{labels.emptyFolder}</div>;
   else body = <TreeRows {...props} />;
@@ -225,12 +222,10 @@ export function FilePanel(props: FilePanelProps) {
           onRowContextMenu({ type: "root", blank: false }, event.clientX, event.clientY);
         }}
       >
-        <button type="button" className="md-tree-link" aria-expanded={rootOpen}
-          onClick={() => { if (!query) setRootCollapsed((value) => !value); }}>
-          <Chevron open={rootOpen} />
-          <FolderIcon size={16} open={rootOpen} />
+        <span className="md-tree-heading">
+          <FolderIcon size={16} open />
           <span className="md-tree-name is-dir">{rootName}</span>
-        </button>
+        </span>
         {onCreateRoot && (["menuNewFile", "menuNewFolder"] as const).map(action => {
           const title = label(locale, `md.${action}`);
           return <button key={action} type="button" className="md-row-menu" title={title} aria-label={title}

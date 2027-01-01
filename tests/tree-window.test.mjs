@@ -38,7 +38,7 @@ test('filter opens partial server results without changing saved expansion or re
 test('windows handle OpenFiles above the list, resizing, overscan, and a distant tail', () => {
   const count = 25_001;
   assert.deepEqual(treeWindow(TREE_WINDOW_THRESHOLD, 500, 100, 30), { start: 0, end: TREE_WINDOW_THRESHOLD });
-  for (const pitch of [30, 37.5, 44]) {
+  for (const pitch of [24, 30, 37.5, 44]) {
     const above = treeWindow(count, -2000, 600, pitch);
     assert.equal(above.start, 0);
     assert.ok(above.end < 50);
