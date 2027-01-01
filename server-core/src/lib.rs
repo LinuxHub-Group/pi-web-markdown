@@ -606,10 +606,14 @@ impl ServerState {
                 changed.push(String::new());
             }
             if !changed.is_empty() {
-                // ReadDirectoryChangesW reports ordinary writes as Modify(Any).
-                let structure = !matches!(event.kind, EventKind::Modify(
-                    ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any
-                ));
+                // ReadDirectoryChangesW folds both writes and Hidden attribute
+                // transitions into Modify(Any). Recheck the affected listing in
+                // that case, not the whole library. Explicit writes need no list.
+                let structure = match event.kind {
+                    EventKind::Modify(ModifyKind::Data(_)) => false,
+                    EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Any) => cfg!(windows),
+                    _ => true,
+                };
                 let _ = tx_for_cb.send((changed, structure));
             }
         });

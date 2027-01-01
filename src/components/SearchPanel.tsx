@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useLiveScan } from "@/hooks/useLiveScan";
 import { WorkspaceIcon } from "./WorkspaceActions";
 import { FileApiError, fileRequest } from "@/lib/file-api";
 import { normalizeFilePathSlashes } from "@/lib/file-paths";
@@ -99,36 +100,32 @@ function LibrarySearch({ locale, root, revision, initialQuery, onSelect, onToggl
       </SearchField>
       <div className="md-tree-scroll" ref={results}>
         {root && !composing && query.trim() && (
-          <SearchResults key={`${revision}:${query}`} locale={locale} root={root} query={query} onSelect={onSelect} />
+          <SearchResults key={query} revision={revision} locale={locale} root={root} query={query} onSelect={onSelect} />
         )}
       </div>
     </section>
   );
 }
 
-function SearchResults({ locale, root, query, onSelect }: Pick<SearchProps, "locale" | "root" | "onSelect"> & { query: string }) {
+function SearchResults({ locale, root, query, revision, onSelect }: Pick<SearchProps, "locale" | "root" | "revision" | "onSelect"> & { query: string }) {
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [error, setError] = useState("");
   // Count Unicode scalars like Rust, without expanding a large clipboard paste.
   const tooLong = query.length > 512 || (query.length > 256 && Array.from(query).length > 256);
-  useEffect(() => {
+  const scan = useCallback(async (signal: AbortSignal) => {
     if (tooLong) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const timer = window.setTimeout(async () => {
-      try {
-        const params = new URLSearchParams({ q: query, root });
-        const data = await fileRequest<SearchResponse>(`/api/search?${params}`, undefined, signal);
-        if (signal.aborted) return;
-        if (normalizeFilePathSlashes(data.root) !== normalizeFilePathSlashes(root)) setError("md.searchBodyChanged");
-        else setResponse(data);
-      } catch (cause) {
-        if (!signal.aborted) setError(cause instanceof FileApiError && cause.code === "root_changed"
-          ? "md.searchBodyChanged" : "md.searchBodyFailed");
-      }
-    }, 250);
-    return () => { window.clearTimeout(timer); controller.abort(); };
+    try {
+      const params = new URLSearchParams({ q: query, root });
+      const data = await fileRequest<SearchResponse>(`/api/search?${params}`, undefined, signal);
+      if (signal.aborted) return;
+      if (normalizeFilePathSlashes(data.root) !== normalizeFilePathSlashes(root)) setError("md.searchBodyChanged");
+      else { setError(""); setResponse(data); }
+    } catch (cause) {
+      if (!signal.aborted) setError(cause instanceof FileApiError && cause.code === "root_changed"
+        ? "md.searchBodyChanged" : "md.searchBodyFailed");
+    }
   }, [query, root, tooLong]);
+  useLiveScan(revision, 250, scan);
 
   if (tooLong || error) return <div role="alert" className="md-tree-note">{label(locale, error || "md.searchBodyLimit")}</div>;
   if (!response) return <div role="status" className="md-tree-note">{label(locale, "md.searchBodyBusy")}</div>;

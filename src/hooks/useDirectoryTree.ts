@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { DirectoryCache } from "@/lib/directory-cache";
+import { useLiveScan } from "./useLiveScan";
 import { label } from "@/lib/ui-labels";
 import type { TreeNode } from "@/types";
 
@@ -12,7 +13,7 @@ export function useDirectoryTree(root: RefObject<string>, open: RefObject<boolea
   const [generation, refresh] = useState(0);
   const [treeLoading, setTreeLoading] = useState(open.current);
   const [treeError, setTreeError] = useState<string | null>(null);
-  const [results, setResults] = useState<{ query: string; generation: number; entries: TreeNode[]; error?: string }>();
+  const [results, setResults] = useState<{ query: string; entries: TreeNode[]; error?: string }>();
   const failed = useCallback((error: unknown) => `${label(locale.current, "md.treeFailed")}: ${error instanceof Error ? error.message : error}`, [locale]);
 
   const dispose = useCallback(() => {
@@ -74,22 +75,20 @@ export function useDirectoryTree(root: RefObject<string>, open: RefObject<boolea
     return () => job.abort();
   }, [generation, expanded, failed]);
 
-  useEffect(() => {
+  useEffect(() => { setResults(undefined); }, [query]);
+  const filterNames = useCallback(async (signal: AbortSignal) => {
     const source = cache.current;
-    if (!source || !query) { setResults(undefined); return; }
-    const job = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const entries = await source.names(query, job.signal);
-        if (!job.signal.aborted && source === cache.current) setResults({ query, generation, entries });
-      } catch (error) {
-        if (!job.signal.aborted && source === cache.current) setResults({ query, generation, entries: empty, error: failed(error) });
-      }
-    }, 120);
-    return () => { clearTimeout(timer); job.abort(); };
-  }, [query, generation, failed]);
+    if (!source || !query) return;
+    try {
+      const entries = await source.names(query, signal);
+      if (!signal.aborted && source === cache.current) setResults({ query, entries });
+    } catch (error) {
+      if (!signal.aborted && source === cache.current) setResults({ query, entries: empty, error: failed(error) });
+    }
+  }, [query, failed]);
+  useLiveScan(generation, 120, query ? filterNames : null);
 
-  const match = results?.query === query && results.generation === generation ? results : undefined;
+  const match = results?.query === query ? results : undefined;
   return { tree, treeLoading, treeError, resetTree, loadTree, initialFile, directoryLink,
     entries: query ? match?.entries ?? empty : tree,
     loading: query ? !match : treeLoading,

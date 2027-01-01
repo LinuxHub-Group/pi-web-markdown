@@ -123,13 +123,16 @@ function TreeRows({
   const pinned = useMemo(() => {
     const indices = [0];
     if (virtual) {
+      // An early ArrowDown may be replayed in the parent's layout effect.
+      // Its destination must already exist, even behind many empty folders.
+      if (firstFile >= 0) indices.push(firstFile);
       for (const [path, tab] of Object.entries(openFiles)) {
         const index = indexByPath.get(path);
         if (index !== undefined && tab.dirty) indices.push(index);
       }
     }
     return indices;
-  }, [virtual, openFiles, indexByPath]);
+  }, [virtual, openFiles, indexByPath, firstFile]);
   const { start, end } = useTreeWindow(list, rows.length, pinned);
   const focusIndex = focused === null ? undefined : indexByPath.get(focused);
   const indices = treeIndices(start, Math.min(rows.length, end), focusIndex === undefined ? pinned : [...pinned, focusIndex]);

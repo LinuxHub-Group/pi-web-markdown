@@ -172,6 +172,7 @@ export function App() {
   const [recovery, setRecovery] = useState<{ root: string; drafts: Draft[] } | null>(null);
   const directory = useDirectoryTree(rootDirRef, folderOpenRef, expanded, panel === "filter" ? filter.trim() : "", localeRef);
   const { tree, treeLoading, treeError, resetTree, loadTree, initialFile, directoryLink } = directory;
+  const filterInput = useRef<HTMLInputElement>(null);
   const firstFileRef = useRef<((open: boolean) => void) | null>(null);
   const pendingFirst = useRef<{ query: string; open: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -203,7 +204,6 @@ export function App() {
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(() => loadSidebarWidth());
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
-  const filterInput = useRef<HTMLInputElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const isDesktop = typeof window !== "undefined" && Boolean((window as unknown as { __PI_MD_DESKTOP__?: boolean }).__PI_MD_DESKTOP__);
   const reveal = (window as Window & { __PI_MD_REVEAL__?: (root: string, path: string) => Promise<boolean> }).__PI_MD_REVEAL__;
@@ -408,7 +408,7 @@ export function App() {
       loadTree([target.path]);
     } catch (cause) {
       if (origin !== rootDirRef.current) return;
-      if (cause instanceof FileApiError && cause.code === "trash_retained") void loadTree();
+      if (cause instanceof FileApiError && cause.code === "trash_retained") loadTree();
       setDeleteError(actionError(localeRef.current, cause, "md.deleteFailed"));
     } finally {
       setDeleteBusy(false);
@@ -838,7 +838,10 @@ export function App() {
           if (plan.search) setRevision(value => value + 1);
         }
         for (const tab of tabsRef.current) {
-          if (plan.affects(tab.key)) void loadTab(tab.key, tab.abs, { silent: true });
+          // A Markdown link may have opened an alias of the canonical file.
+          if (plan.affects(tab.key) || (tab.file && plan.affects(pathKey(tab.file.abs)))) {
+            void loadTab(tab.key, tab.abs, { silent: true });
+          }
         }
       }, 150);
     };
