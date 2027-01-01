@@ -4,8 +4,14 @@ import { LARGE_NOTE_THRESHOLD } from "./notes.ts";
 
 type Timer = ReturnType<typeof setTimeout>;
 
+function backupTiming(length: number) {
+  if (length <= 32 * 1024) return { idle: 150, maxWait: 500 };
+  if (length <= LARGE_NOTE_THRESHOLD) return { idle: 300, maxWait: 1000 };
+  return { idle: 500, maxWait: 2000 };
+}
+
 export function createDraftQueue(onFailure: () => void) {
-  const pending = new Map<string, { tab: OpenTab; idle: Timer; deadline: Timer }>();
+  const pending = new Map<string, { tab: OpenTab; idle: Timer; deadline: Timer; maxWait: number }>();
 
   function cancel(id: string) {
     const entry = pending.get(id);
@@ -37,23 +43,30 @@ export function createDraftQueue(onFailure: () => void) {
   function update(tab: OpenTab, prev?: OpenTab) {
     const { id, draft } = tab;
     if (draft === null) {
-      if (prev?.draft != null) discard(id);
+      if (prev?.draft != null || pending.has(id)) discard(id);
       return;
     }
-    if (prev && draft === prev.draft && tab.abs === prev.abs && tab.root === prev.root
-      && tab.file?.version === prev.file?.version && tab.assets === prev.assets) return;
-    if (draft.length <= LARGE_NOTE_THRESHOLD) {
+    const metadataChanged = prev && (tab.abs !== prev.abs || tab.root !== prev.root
+      || tab.file?.version !== prev.file?.version || tab.assets !== prev.assets);
+    if (!metadataChanged && draft === prev?.draft) return;
+
+    const entry = pending.get(id);
+    const { idle, maxWait } = backupTiming(draft.length);
+    // Protect the first edit and any change to the recovery identity or assets.
+    // If a pending batch moves to a tighter tier, commit rather than extending
+    // its original deadline or waiting out the slower tier.
+    const firstBackup = prev?.draft == null && (draft.length <= LARGE_NOTE_THRESHOLD || !!tab.assets?.length);
+    if (firstBackup || metadataChanged || (entry && entry.maxWait > maxWait)) {
       cancel(id);
       persist(tab);
       return;
     }
 
-    // Both timers look up the latest immutable tab, including any rename or
-    // new baseline after a save. Only the idle timer restarts on each edit.
-    const entry = pending.get(id);
+    // Growing into a slower tier must not postpone an earlier deadline.
     if (entry) clearTimeout(entry.idle);
-    pending.set(id, { tab, idle: setTimeout(() => flushOne(id), 500),
-      deadline: entry?.deadline ?? setTimeout(() => flushOne(id), 2000) });
+    pending.set(id, { tab, idle: setTimeout(() => flushOne(id), idle),
+      deadline: entry?.deadline ?? setTimeout(() => flushOne(id), maxWait),
+      maxWait: entry?.maxWait ?? maxWait });
   }
 
   function flush() {

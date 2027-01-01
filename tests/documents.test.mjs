@@ -23,6 +23,52 @@ function draftQueue(t) {
   return createDraftQueue(failed);
 }
 
+for (const [size, idle, deadline] of [
+  [32 * 1024, 150, 500],
+  [32 * 1024 + 1, 300, 1000],
+  [256 * 1024, 300, 1000],
+]) {
+  const prefix = '📝'.repeat(16 * 1024 - 1).padEnd(size - 1, 'x');
+
+  test(`${size} UTF-16 units: first dirty backup is immediate, later edits wait for ${idle} ms idle`, async t => {
+    const queue = draftQueue(t);
+    const clean = opened();
+    const first = editTab(clean, Text.of([prefix + '1']));
+    queue.update(first, clean);
+    assert.equal((await listDrafts(first.root))[0].content, prefix + '1');
+
+    const second = editTab(first, Text.of([prefix + '2']));
+    const stringify = t.mock.method(second.draft, 'toString');
+    queue.update(second, first);
+    t.mock.timers.tick(idle - 1);
+    const latest = editTab(second, prefix + '3');
+    queue.update(latest, second);
+    t.mock.timers.tick(idle - 1);
+    assert.equal(stringify.mock.callCount(), 0);
+    assert.equal((await listDrafts(first.root))[0].content, prefix + '1');
+    t.mock.timers.tick(1);
+    assert.equal((await listDrafts(first.root))[0].content, latest.draft);
+    await discardDraft(first.id);
+  });
+
+  test(`${size} UTF-16 units: continuous edits back up the latest revision at ${deadline} ms`, async t => {
+    const queue = draftQueue(t);
+    let current = editTab(opened(), prefix + '0');
+    queue.update(current);
+    for (let i = 1; i <= 5; i++) {
+      if (i > 1) t.mock.timers.tick(deadline / 5);
+      const next = editTab(current, prefix + i);
+      queue.update(next, current);
+      current = next;
+    }
+    t.mock.timers.tick(deadline / 5 - 1);
+    assert.equal((await listDrafts(current.root))[0].content, prefix + '0');
+    t.mock.timers.tick(1);
+    assert.equal((await listDrafts(current.root))[0].content, current.draft);
+    await discardDraft(current.id);
+  });
+}
+
 test('draft backup defers large Text and string serialization until 500 ms idle', async t => {
   const queue = draftQueue(t);
   const first = { ...opened(), draft: Text.of(['not yet serialized', large]) };
@@ -62,49 +108,127 @@ test('continuous edits back up the latest draft within two seconds per open inst
   await Promise.all([discardDraft(current.id), discardDraft(other.id)]);
 });
 
-test('small drafts persist immediately; save, undo and close cancel pending backups and remove old records', async t => {
+test('growing across tiers preserves the earliest deadline; shrinking a slower batch commits immediately', async t => {
   const queue = draftQueue(t);
-  const small = { ...opened(), draft: Text.of([large.slice(1)]) };
-  const pending = { ...small, draft: large };
-  queue.update(pending);
-  queue.update(small, pending);
-  assert.equal((await listDrafts(small.root))[0].content, large.slice(1));
+  const first = editTab(opened(), 'B');
+  queue.update(first);
+  const second = editTab(first, 'C');
+  queue.update(second, first);
+  t.mock.timers.tick(100);
+  const medium = editTab(second, large.slice(1));
+  queue.update(medium, second);
+  t.mock.timers.tick(200);
+  const big = editTab(medium, large);
+  queue.update(big, medium);
+  t.mock.timers.tick(199);
+  assert.equal((await listDrafts(first.root))[0].content, 'B');
+  t.mock.timers.tick(1);
+  assert.equal((await listDrafts(first.root))[0].content, large);
+  const next = editTab(big, large + '!');
+  queue.update(next, big);
+  queue.update(medium, next);
+  assert.equal((await listDrafts(first.root))[0].content, medium.draft);
+  await discardDraft(first.id);
   t.mock.timers.tick(2000);
-  assert.equal((await listDrafts(small.root))[0].content, large.slice(1));
-  queue.update(pending, small);
-  queue.update(savedTab(pending, large, saved), pending);
-  const undo = { ...opened(), draft: large };
-  queue.update(undo);
-  queue.update(editTab(undo, undo.file.content), undo);
-  const closed = { ...opened(), draft: large };
-  queue.update(closed);
-  queue.discard(closed.id);
-  queue.flush();
-  t.mock.timers.tick(2500);
-  assert.deepEqual(await listDrafts(small.root), []);
+  assert.deepEqual(await listDrafts(first.root), []);
 });
 
-test('flush drains all pending backups once with the latest rename and post-save baseline', async t => {
+test('save, undo and close cancel pending backups and remove old records', async t => {
+  const queue = draftQueue(t);
+  for (const content of ['', large.slice(1), large]) {
+    const first = editTab(opened(), 'B');
+    queue.update(first);
+    const pending = editTab(first, content);
+    queue.update(pending, first);
+    queue.update(savedTab(pending, content, saved), pending);
+
+    const undo = editTab(opened(), content);
+    queue.update(undo);
+    const revised = editTab(undo, '!' + content.slice(1));
+    queue.update(revised, undo);
+    queue.update(editTab(revised, undo.file.content), revised);
+
+    const closed = editTab(opened(), 'B');
+    queue.update(closed);
+    queue.update(editTab(closed, content), closed);
+    queue.discard(closed.id);
+  }
+  queue.flush();
+  t.mock.timers.tick(2500);
+  assert.deepEqual(await listDrafts('/notes'), []);
+});
+
+test('save status alone does not restart idle; a new baseline immediately protects subsequent typing', async t => {
+  const queue = draftQueue(t);
+  const first = editTab(opened(), 'B');
+  queue.update(first);
+  const second = editTab(first, 'C');
+  queue.update(second, first);
+  t.mock.timers.tick(149);
+  const saving = { ...second, saving: true };
+  queue.update(saving, second);
+  assert.equal((await listDrafts(first.root))[0].content, 'B');
+  t.mock.timers.tick(1);
+  assert.equal((await listDrafts(first.root))[0].content, 'C');
+  const later = editTab(saving, 'D');
+  queue.update(later, saving);
+  const updated = savedTab(later, 'C', { ...saved, version: 'revision-C' });
+  queue.update(updated, later);
+  const [record] = await listDrafts(first.root);
+  assert.equal(record.version, 'revision-C');
+  assert.equal(record.content, 'D');
+  await discardDraft(first.id);
+  t.mock.timers.tick(500);
+  assert.deepEqual(await listDrafts(first.root), []);
+});
+
+test('attachment insertion, rename and post-save rebase immediately replace pending snapshots', async t => {
   const queue = draftQueue(t);
   const original = { ...opened(), draft: large };
-  const renamed = { ...original, abs: '/notes/renamed.md' };
-  const updated = savedTab(renamed, 'B', saved);
+  queue.update(original);
+  const image = prepareAssets([new File(['image'], 'scope.png', { type: 'image/png' })]);
+  const attached = { ...original, draft: large + image.text, assets: image.assets };
+  queue.update(attached, original);
+  assert.equal((await listDrafts(original.root))[0].assets[0].name, image.assets[0].name);
+
+  const edit = editTab(attached, attached.draft + '!');
+  queue.update(edit, attached);
+  const renamed = { ...edit, abs: '/notes/renamed.md' };
+  queue.update(renamed, edit);
+  assert.equal((await listDrafts(original.root))[0].abs, renamed.abs);
+  const later = editTab(renamed, renamed.draft + '?');
+  queue.update(later, renamed);
+  const updated = savedTab(later, renamed.draft, saved);
+  queue.update(updated, later);
+  const [record] = await listDrafts(original.root);
+  assert.equal(record.version, saved.version);
+  assert.equal(record.content, later.draft);
+  assert.equal(record.assets, undefined);
+  await discardDraft(original.id);
+  queue.flush();
+  t.mock.timers.tick(2500);
+  assert.deepEqual(await listDrafts(original.root), []);
+});
+
+test('flush drains all pending tiers once with the latest text', async t => {
+  const queue = draftQueue(t);
+  const original = editTab(opened(), 'B');
+  queue.update(original);
+  queue.update(editTab(original, 'C'), original);
+  const medium = editTab(opened(), large.slice(1));
+  queue.update(medium);
+  queue.update(editTab(medium, large.slice(2)), medium);
   const other = { ...opened(), draft: Text.of(['second', large]) };
   const stringify = t.mock.method(other.draft, 'toString');
-  queue.update(original);
-  queue.update(renamed, original);
-  queue.update(updated, renamed);
   queue.update(other);
   assert.equal(stringify.mock.callCount(), 0);
   queue.flush();
   const records = await listDrafts(original.root);
-  assert.equal(records.length, 2);
+  assert.equal(records.length, 3);
+  assert.equal(records.find(item => item.key === original.id).content, 'C');
+  assert.equal(records.find(item => item.key === medium.id).content, large.slice(2));
   assert.equal(records.find(item => item.key === other.id).content, 'second\n' + large);
-  const record = records.find(item => item.key === original.id);
-  assert.equal(record.abs, renamed.abs);
-  assert.equal(record.version, saved.version);
-  assert.equal(record.content, original.draft);
-  await Promise.all([discardDraft(original.id), discardDraft(other.id)]);
+  await Promise.all(records.map(item => discardDraft(item.key)));
   queue.flush();
   t.mock.timers.tick(2500);
   assert.equal(stringify.mock.callCount(), 1);
