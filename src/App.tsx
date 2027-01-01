@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { lineBreaks } from "@/lib/preview-sections";
 import { useReading } from "@/hooks/useReading";
 import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
@@ -23,6 +23,19 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { Viewer } from "@/components/Viewer";
 import { absoluteClipboardPath, getFileDirectory, getFileName, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
 import type { DeleteTarget, FilePayload, RootInfo, TreeEdit, TreeMenuTarget, TreeNode, ViewMode } from "@/types";
+
+// Draft text changes on every editor transaction. The tree only needs to see
+// transitions such as clean → dirty, saving, or a disk conflict.
+const SidebarTree = memo(FilePanel, (previous, next) => {
+  for (const key of Object.keys(next) as (keyof typeof next)[]) {
+    if (key !== "openFiles" && previous[key] !== next[key]) return false;
+  }
+  const paths = Object.keys(next.openFiles);
+  return paths.length === Object.keys(previous.openFiles).length && paths.every(path => {
+    const a = previous.openFiles[path], b = next.openFiles[path];
+    return a && a.dirty === b.dirty && a.canSave === b.canSave && a.saving === b.saving && a.conflict === b.conflict;
+  });
+});
 
 function readStored(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
@@ -943,7 +956,7 @@ export function App() {
 
   // Tabs inside the open folder are represented by their row in the file tree;
   // the "open files" section only lists tabs from outside the folder.
-  const treeOpenFiles: Record<string, TabStatus> = {};
+  const treeOpenFiles: Record<string, TabStatus> = Object.create(null);
   if (folderOpen) {
     for (const tab of tabs) {
       const rel = relativeToRoot(tab.abs, rootDir);
@@ -960,8 +973,15 @@ export function App() {
       ...tabStatus(tab),
     }))
     .filter(item => item.name.toLowerCase().includes(filterQuery));
-  const closeTreeFile = (rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel)));
-  const saveTreeFile = (rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel)));
+  const closeTreeFile = useCallback((rel: string) => closeTab(pathKey(joinFilePath(rootDir, rel))), [rootDir, closeTab]);
+  const saveTreeFile = useCallback((rel: string) => void saveTab(pathKey(joinFilePath(rootDir, rel))), [rootDir, saveTab]);
+  const openTreeFile = useCallback((path: string) => { setDrawerOpen(false); openRelative(path); }, [openRelative]);
+  const createAtRoot = useCallback((kind: "create-file" | "create-dir") => startCreate(kind, ""), [startCreate]);
+  const treeLabels = useMemo(() => ({
+    loading: t("files.loading"),
+    emptyFolder: label(locale, "md.emptyFolder"),
+    noMatches: label(locale, "md.noMatches"),
+  }), [locale, t]);
 
   async function showRecovery() {
     const root = rootDirRef.current;
@@ -1264,27 +1284,23 @@ export function App() {
                 openTreeMenu({ type: "root", blank: true }, event.clientX, event.clientY);
               }}
             >
-              <FilePanel
+              <SidebarTree
                 entries={tree}
                 expanded={expanded}
                 onToggle={toggleFolder}
                 activePath={activeRelPath || null}
-                onOpen={path => { setDrawerOpen(false); openRelative(path); }}
+                onOpen={openTreeFile}
                 rootName={info?.name ?? ""}
                 openFiles={treeOpenFiles}
                 onClose={closeTreeFile}
                 onSave={saveTreeFile}
                 onRowContextMenu={openTreeMenu}
-                onCreateRoot={rootDir ? kind => startCreate(kind, "") : undefined}
+                onCreateRoot={rootDir ? createAtRoot : undefined}
                 filter={filter}
                 loading={treeLoading}
                 error={treeError}
                 locale={locale}
-                labels={{
-                  loading: t("files.loading"),
-                  emptyFolder: label(locale, "md.emptyFolder"),
-                  noMatches: label(locale, "md.noMatches"),
-                }}
+                labels={treeLabels}
               />
             </section>
           )}
