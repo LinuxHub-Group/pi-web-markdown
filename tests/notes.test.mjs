@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EditorState } from '@codemirror/state';
-import { creationShortcut, documentMode, editableNote, LARGE_NOTE_THRESHOLD, needsVirtualEditor, noteName } from '../src/lib/notes.ts';
+import { creationShortcut, documentMode, editableNote, LARGE_NOTE_THRESHOLD, needsVirtualEditor, noteName, textDirection } from '../src/lib/notes.ts';
 import { canSaveTab, documentString, editTab, observeFile, recoveredTab, rememberBaseline, savedTab, snapshot } from '../src/lib/documents.ts';
 
 const note = { abs: '/notes/test.md', content: '', kind: 'markdown', editable: true, version: 'initial' };
@@ -40,6 +40,17 @@ test('only authorized .md payloads allow editing, regardless of the last note mo
     assert.equal(editTab(current, 'unwanted'), current);
     assert.equal(snapshot(current), null);
   }
+});
+
+test('long-note direction keeps Chinese Markdown left-to-right without overriding RTL headings', () => {
+  for (const title of ['电机控制实验报告', '寄存器和测量值', '測定結果', '모터 제어', 'Отчёт', '中文 שלום']) {
+    assert.equal(textDirection(`# ${title}\n\n[跳至末尾](#end)`), 'ltr', title);
+  }
+  for (const title of ['שלום', 'العربية', 'ﷲ', 'שלום 中文']) {
+    assert.equal(textDirection(`\uFEFF## 2026. ${title}`), 'rtl', title);
+  }
+  assert.equal(textDirection('\uFEFF# 电机'), 'ltr');
+  assert.equal(textDirection(' '.repeat(4096) + 'שלום'), 'ltr');
 });
 
 test('256 Ki switches the renderer, not edit permissions; large recovered drafts never use textarea', () => {

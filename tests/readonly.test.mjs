@@ -131,6 +131,14 @@ test('editor changes only soft wrapping in source and split, retaining the nativ
   }
 });
 
+test('native source keeps auto for small notes and uses the correct direction for longer notes', () => {
+  const options = { name: 'test.md', kind: 'markdown', editable: true };
+  const body = '\n' + 'x'.repeat(64 * 1024);
+  assert.match(render('# 电机', options), /<textarea [^>]*dir="auto"/);
+  assert.match(render('# 电机控制实验报告' + body, options), /<textarea [^>]*dir="ltr"/);
+  assert.match(render('# العربية' + body, options), /<textarea [^>]*dir="rtl"/);
+});
+
 test('large source and split mount a lazy virtual editor instead of embedding the document in a textarea', () => {
   const content = '# 章节\n\n正文\n\n'.repeat(30000) + 'TIM1_CCR4';
   const options = { name: 'mixed.md', kind: 'markdown', editable: true };

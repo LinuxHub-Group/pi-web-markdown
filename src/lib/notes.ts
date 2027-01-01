@@ -30,14 +30,10 @@ export function wrapsByDefault(file: FilePayload | null): boolean {
 export const AUTO_DIRECTION_LIMIT = 64 * 1024;
 
 export function textDirection(text: string): "ltr" | "rtl" {
-  const end = Math.min(text.length, 4096);
-  for (let i = 0; i < end; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= 0x590 && code <= 0x8ff || code >= 0xf9d && code <= 0xfdff || code >= 0xfe70 && code <= 0xfeff) return "rtl";
-    if (code >= 0x41 && code <= 0x5a || code >= 0x61 && code <= 0x7a
-      || code >= 0xc0 && code <= 0x2b8 || code >= 0x2e80 && code <= 0x9fff || code >= 0xac00 && code <= 0xd7af) return "ltr";
-  }
-  return "ltr";
+  // Skip Markdown punctuation, digits and BOM. Only test the first letter or
+  // explicit direction mark, so CJK headings retain their leading # and links.
+  const first = text.slice(0, 4096).match(/[\p{Letter}\u061C\u200E\u200F]/u)?.[0];
+  return first && /[\u0590-\u08FF\u200F\uFB1D-\uFDFF\uFE70-\uFEFC]/u.test(first) ? "rtl" : "ltr";
 }
 
 // An extremely wide line can exceed the browser's layout width. Force soft
