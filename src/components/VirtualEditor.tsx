@@ -7,7 +7,7 @@ import type { mountEditor } from "@/lib/large-editor";
 import { label } from "@/lib/ui-labels";
 import { useI18n } from "@/hooks/useI18n";
 
-export interface VirtualProps extends Omit<AttachmentProps, "onChange"> {
+export interface VirtualProps extends AttachmentProps {
   file: FilePayload;
   content: DocumentText;
   onChange: (text: DocumentText, assets?: DraftAsset[]) => void;
@@ -21,12 +21,11 @@ interface SourcePort {
   readonly doc: DocumentText;
   scrollTop: number;
   reveal(start: number, end: number): void;
+  focusWhenReady(): void;
 }
 export const virtualSources = new WeakMap<HTMLElement, SourcePort>();
 
-export type EditorHandoff = { current: { from: number; to: number } | null };
-
-export function VirtualEditor({ handoff, ...props }: VirtualProps & { handoff: EditorHandoff }) {
+export function VirtualEditor(props: VirtualProps) {
   const { t } = useI18n();
   const host = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
@@ -42,6 +41,7 @@ export function VirtualEditor({ handoff, ...props }: VirtualProps & { handoff: E
     const node = host.current!;
     let disposed = false;
     let top = 0;
+    let focusFrom: Element | null = null;
     let target: [number, number] | undefined;
     virtualSources.set(node, {
       get doc() { return editor.current?.doc ?? latest.current.content; },
@@ -50,6 +50,10 @@ export function VirtualEditor({ handoff, ...props }: VirtualProps & { handoff: E
         target = undefined;
         top = value;
         if (editor.current) editor.current.scrollDOM.scrollTop = value;
+      },
+      focusWhenReady() {
+        if (editor.current) editor.current.focus();
+        else focusFrom = document.activeElement;
       },
       reveal(start, end) {
         target = [start, end];
@@ -60,13 +64,11 @@ export function VirtualEditor({ handoff, ...props }: VirtualProps & { handoff: E
       if (disposed) return;
       const instance = mountEditor(node, () => latest.current);
       editor.current = instance;
-      const caret = handoff.current;
-      handoff.current = null;
       if (target) instance.reveal(...target);
-      else if (caret && document.activeElement === document.body) {
-        instance.reveal(caret.from, caret.to);
+      else instance.scrollDOM.scrollTop = top;
+      if (focusFrom && document.activeElement === focusFrom && !document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) {
         instance.focus();
-      } else instance.scrollDOM.scrollTop = top;
+      }
       setStatus("ready");
     }).catch(() => {
       if (disposed) return;
@@ -78,11 +80,10 @@ export function VirtualEditor({ handoff, ...props }: VirtualProps & { handoff: E
     return () => {
       disposed = true;
       virtualSources.delete(node);
-      handoff.current = editor.current?.focusedSelection ?? null;
       editor.current?.destroy();
       editor.current = null;
     };
-  }, [handoff]);
+  }, []);
 
   return (
     <div className="md-editor-wrap">

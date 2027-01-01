@@ -5,8 +5,7 @@ import { toMdast } from "hast-util-to-mdast";
 import { gfmTableToMarkdown } from "mdast-util-gfm-table";
 import { toMarkdown } from "mdast-util-to-markdown";
 
-// Paste runs synchronously while the native selection and undo transaction are
-// still available. For unusually large fragments leave the plain paste alone.
+// Conversion runs synchronously; leave unusually large fragments to plain paste.
 const maxFragmentLength = 1024 * 1024;
 const maxTableCells = 10_000;
 const tableExtension = gfmTableToMarkdown({ tablePipeAlign: false });
@@ -79,7 +78,7 @@ function htmlToMarkdown(html: string, hasPlain: boolean): string | null {
   return markdown.trimEnd() || null;
 }
 
-/** null means use the textarea's native paste, including its undo history. */
+/** Return null to let CodeMirror handle plain paste. */
 export function markdownPaste(data: Pick<DataTransfer, "getData">): string | null {
   try {
     const plain = data.getData("text/plain");
@@ -94,29 +93,4 @@ export function markdownPaste(data: Pick<DataTransfer, "getData">): string | nul
     // Never log clipboard data or swallow the user's original plain text.
     return null;
   }
-}
-
-/** Called only for a user paste in the focused, editable Markdown textarea. */
-export function pasteIntoEditor(
-  event: Pick<ClipboardEvent, "clipboardData" | "preventDefault">,
-  editor: HTMLTextAreaElement,
-  onChange: (value: string) => void,
-): void {
-  if (editor.readOnly || !event.clipboardData) return;
-  const text = markdownPaste(event.clipboardData);
-  if (text === null) return;
-
-  event.preventDefault();
-  insertEditorText(editor, text, onChange);
-}
-
-export function insertEditorText(editor: HTMLTextAreaElement, text: string, onChange: (value: string) => void): void {
-  // WebView2/Chromium: one native edit replaces the selection, moves the caret,
-  // emits input for React and keeps Ctrl+Z. setRangeText alone loses native undo.
-  const doc = editor.ownerDocument;
-  try {
-    if (doc.activeElement === editor && doc.execCommand("insertText", false, text)) return;
-  } catch { /* Unsupported browser: keep the edit even without native undo. */ }
-  editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
-  onChange(editor.value);
 }

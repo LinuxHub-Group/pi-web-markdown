@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { lineBreaks } from "@/lib/preview-sections";
 import { useReading } from "@/hooks/useReading";
-import { creationShortcut, documentMode, editableNote, needsVirtualEditor, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
+import { creationShortcut, documentMode, editableNote, noteName, readOnlyMessage, wrapsByDefault } from "@/lib/notes";
 import { copyText } from "@/lib/clipboard";
 import { NoteActions, NoteTitle } from "@/components/NoteActions";
 import { EmptyWorkspace, OpenActions, WorkspaceIcon } from "@/components/WorkspaceActions";
@@ -491,15 +491,14 @@ export function App() {
   const wrapLines = activeTab?.wrapLines ?? wrapsByDefault(file);
   const viewMode = documentMode(file, temporaryMode ?? mode);
   const reading = useReading({ viewerRef, abs: activeTab?.abs ?? "", root: folderOpen ? rootDir : "",
-    content: currentText, mode: viewMode, ready: !!file, openAbs,
-    virtual: editable && viewMode !== "preview" && needsVirtualEditor(file, currentText) });
+    documentId: activeTab?.id, content: currentText, mode: viewMode, ready: !!file, openAbs });
 
   // Wait for this exact placeholder to resolve, never for an unrelated tab or SSE update.
   useEffect(() => {
     if (!activeKey || focusNewNote.current !== activeKey || !file) return;
     focusNewNote.current = null;
     if (editable && !document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) {
-      viewerRef.current?.querySelector<HTMLTextAreaElement>("textarea.md-editor")?.focus();
+      reading.focusSource();
     }
   }, [activeKey, editable, file]);
   const renameVisit = reading.rename;

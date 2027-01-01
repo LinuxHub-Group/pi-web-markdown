@@ -8,32 +8,16 @@ import { virtualSources } from "@/components/VirtualEditor";
 
 interface ReadingOptions {
   viewerRef: RefObject<HTMLElement | null>;
+  documentId: string | undefined;
   abs: string;
   root: string;
   content: DocumentText;
-  virtual: boolean;
   mode: ViewMode;
   ready: boolean;
   openAbs: (abs: string) => void;
 }
 
 const STORAGE_KEY = "pi-md:reading-v1";
-
-// Measure the wrapped prefix with the same font and inner width; never edit/focus the real textarea.
-function revealSource(editor: HTMLTextAreaElement, start: number, end: number) {
-  const mirror = editor.cloneNode(false) as HTMLTextAreaElement;
-  const css = getComputedStyle(editor);
-  Object.assign(mirror.style, {
-    position: "absolute", visibility: "hidden", overflow: "hidden", height: "0", minHeight: "0",
-    width: `${editor.clientWidth}px`, padding: css.padding,
-  });
-  mirror.value = editor.value.slice(0, start) + "\u200b";
-  editor.after(mirror);
-  const top = mirror.scrollHeight - parseFloat(css.paddingBottom) - parseFloat(css.lineHeight);
-  mirror.remove();
-  editor.setSelectionRange(start, end);
-  editor.scrollTop = top - editor.clientHeight / 3;
-}
 
 // A single Markdown block can span many screenfuls of source or wrapped prose.
 function previewTop(block: HTMLElement, line: number, query?: string) {
@@ -59,10 +43,8 @@ function previewTop(block: HTMLElement, line: number, query?: string) {
 
 function panes(viewer: HTMLElement) {
   const preview = viewer.querySelector<HTMLElement>(".md-split-preview") ?? viewer;
-  const textarea = viewer.querySelector<HTMLTextAreaElement>("textarea.md-editor");
   const host = viewer.querySelector<HTMLElement>(".md-virtual-editor");
-  const virtual = host && virtualSources.get(host);
-  const editor = virtual ?? textarea;
+  const editor = host && virtualSources.get(host);
   function capture(visit: Visit) {
     if (!editor || preview !== viewer) visit.preview = preview.scrollTop;
     if (editor) visit.source = editor.scrollTop;
@@ -72,15 +54,14 @@ function panes(viewer: HTMLElement) {
     CSS.highlights?.delete("pi-md-hit");
     preview.scrollLeft = 0;
     if (target) {
-      const { line, start, end } = locateSource(virtual?.doc ?? textarea?.value ?? content, target.line, target.query);
+      const { line, start, end } = locateSource(editor?.doc ?? content, target.line, target.query);
       const find = () => sourceBlock(preview.querySelectorAll<HTMLElement>("[data-source-line]"), line);
       const position = (block?: HTMLElement) => {
         preview.scrollTop = block
           ? preview.scrollTop + previewTop(block, line, target.query) - preview.getBoundingClientRect().top - 20
           : 0;
       };
-      if (virtual) virtual.reveal(start, end);
-      else if (textarea) revealSource(textarea, start, end);
+      editor?.reveal(start, end);
       const block = find();
       if (block && revealSection(block, () => {
         position(find());
@@ -96,10 +77,10 @@ function panes(viewer: HTMLElement) {
     }
     capture(visit);
   }
-  return { preview, source: host ?? textarea, capture, restore };
+  return { preview, source: host, editor, capture, restore };
 }
 
-export function useReading({ viewerRef, abs, root, content, mode, virtual, ready, openAbs }: ReadingOptions) {
+export function useReading({ viewerRef, documentId, abs, root, content, mode, ready, openAbs }: ReadingOptions) {
   const [history] = useState(() => {
     try { return new ReadingHistory(window.localStorage.getItem(STORAGE_KEY)); }
     catch { return new ReadingHistory(); }
@@ -128,7 +109,7 @@ export function useReading({ viewerRef, abs, root, content, mode, virtual, ready
       window.removeEventListener("pagehide", sync);
     };
     // Live reloads and ordinary edits must not reset the scroll position.
-  }, [abs, root, ready, mode, virtual, history, sync, viewerRef]);
+  }, [abs, documentId, root, ready, mode, history, sync, viewerRef]);
 
   function navigate(move: () => void) {
     const view = ready && viewerRef.current ? panes(viewerRef.current) : null;
@@ -154,6 +135,7 @@ export function useReading({ viewerRef, abs, root, content, mode, virtual, ready
 
   return {
     getHeadings: outline,
+    focusSource() { if (viewerRef.current) panes(viewerRef.current).editor?.focusWhenReady(); },
     back() { if (history.canBack) navigate(() => history.move("back")); },
     forward() { if (history.canForward) navigate(() => history.move("forward")); },
     jump(path: string, line: number, query?: string) {

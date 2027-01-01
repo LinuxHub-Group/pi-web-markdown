@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { history, redo, undo } from '@codemirror/commands';
-import { EditorState, Transaction } from '@codemirror/state';
+import { EditorState, StateEffect, Transaction } from '@codemirror/state';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { largeInput } from '../src/lib/large-input.ts';
-import { applyIndent, detectIndentUnit, indentEdit, indentShortcut } from '../src/lib/indent.ts';
+import { detectIndentUnit, indentEdit, indentShortcut } from '../src/lib/indent.ts';
 
 test('infer indentation from nonblank lines; ignore alignment, cap deep runs and default to two spaces', () => {
   assert.equal(detectIndentUnit('# title\n\n\t  \n * comment'), '  ');
@@ -58,55 +58,10 @@ test('Shift+Tab clamps endpoints inside removed prefixes, including the last par
   assert.equal(result('no indent', 3, 3, '  ', true), null);
 });
 
-// Simulate a browser command, not the platform's actual undo stack.
-function simulate(value, from, to, outdent, native) {
-  const commands = [];
-  const changes = [];
-  const editor = {
-    value, selectionStart: from, selectionEnd: to, selectionDirection: 'backward',
-    setSelectionRange(start, end, direction) {
-      this.selectionStart = start;
-      this.selectionEnd = end;
-      this.selectionDirection = direction;
-    },
-    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); },
-    ownerDocument: {
-      execCommand(name, _, text) {
-        commands.push(name);
-        if (!native) return false;
-        editor.setRangeText(text ?? '', editor.selectionStart, editor.selectionEnd);
-        return true;
-      },
-    },
-  };
-  editor.ownerDocument.activeElement = editor;
-  applyIndent(editor, '  ', outdent, next => changes.push(next));
-  return { commands, changes, editor };
-}
-
-test('one native command retains backward selection without a duplicate change, including deletion', () => {
-  const { commands, changes, editor } = simulate('a\nb', 0, 3, false, true);
-  assert.deepEqual(commands, ['insertText']);
-  assert.deepEqual(changes, []);
-  assert.equal(editor.value, '  a\n  b');
-  assert.deepEqual([editor.selectionStart, editor.selectionEnd, editor.selectionDirection], [2, 7, 'backward']);
-  const blank = simulate('  \n', 2, 2, true, true);
-  assert.deepEqual(blank.commands, ['delete']);
-  assert.equal(blank.editor.value, '\n');
-  assert.equal(blank.editor.selectionStart, 0);
-  assert.deepEqual(simulate('a', 1, 1, true, true).commands, []);
-});
-
-test('when the browser refuses the command, sync the changed draft exactly once', () => {
-  const { changes, editor } = simulate('  a\n  b', 2, 7, true, false);
-  assert.deepEqual(changes, ['a\nb']);
-  assert.deepEqual([editor.selectionStart, editor.selectionEnd, editor.selectionDirection], [0, 3, 'backward']);
-});
-
 // Capture DOM callbacks without a browser; use real CM transactions and history.
-function largeEditor(t, doc, anchor, head = anchor) {
+function editor(t, doc, anchor, head = anchor) {
   const changes = [], errors = [];
-  const props = { documentId: 'note', allowAssets: true, onChange: assert.fail, onAssetError: key => errors.push(key) };
+  const props = { documentId: 'note', allowAssets: true, onAssetError: key => errors.push(key) };
   const host = Object.assign(new EventTarget(), { dataset: { dropId: props.documentId } });
   let handlers, mount;
   t.mock.method(EditorView, 'domEventHandlers', events => { handlers = events; return []; });
@@ -134,10 +89,42 @@ function largeEditor(t, doc, anchor, head = anchor) {
   return { view, host, props, changes, errors, key, paste, handlers };
 }
 
-test('large editor indents far from the start, retains backward selection and releases Tab until focus', t => {
+test('CodeMirror Tab replaces a backward selection once and undo restores it', t => {
+  const { view, key, changes } = editor(t, '💡旧值乙\n\t尾', 4, 2);
+  const original = view.state;
+  assert.equal(key('Tab'), true);
+  assert.equal(changes.length, 1);
+  assert.equal(view.state.doc.toString(), '💡\t乙\n\t尾');
+  assert.equal(view.state.selection.main.empty, true);
+  assert.equal(view.state.selection.main.head, 3);
+  assert.ok(undo(view));
+  assert.ok(view.state.doc.eq(original.doc));
+  assert.ok(view.state.selection.eq(original.selection));
+});
+
+test('CodeMirror Shift+Tab clears a blank line without publishing no-op edits', t => {
+  const { view, key, changes } = editor(t, '  \n尾', 2);
+  for (let i = 0; i < 2; i++) assert.equal(key('Tab', { shiftKey: true }), true);
+  assert.equal(changes.length, 1);
+  assert.equal(view.state.doc.toString(), '\n尾');
+  assert.equal(view.state.selection.main.head, 0);
+  assert.ok(undo(view));
+  assert.equal(view.state.doc.toString(), '  \n尾');
+});
+
+test('read-only CodeMirror ignores indentation, rich paste and attachments', t => {
+  const { view, key, paste, changes } = editor(t, '原文', 0, 2);
+  view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+  assert.equal(key('Tab'), false);
+  assert.equal(paste({ 'text/html': '<b>新</b>' }), false);
+  assert.equal(paste({}, [new File(['PNG'], '图.png', { type: 'image/png' })]), false);
+  assert.equal(changes.length, 0);
+});
+
+test('CodeMirror indents far from the start, retains backward selection and releases Tab until focus', t => {
   const prefix = 'line\n'.repeat(40000), pos = prefix.length;
   const original = prefix + '    ab\n    cd';
-  const { view, key, handlers, changes } = largeEditor(t, original, pos + 8, pos + 1);
+  const { view, key, handlers, changes } = editor(t, original, pos + 8, pos + 1);
   t.mock.method(view.state.doc, 'toString', assert.fail);
   view.compositionStarted = true;
   assert.equal(key('Tab'), false);
@@ -157,8 +144,8 @@ test('large editor indents far from the start, retains backward selection and re
   assert.equal(view.state.doc.sliceString(pos), '    ab\ncd');
 });
 
-test('large editor delegates plain/IME paste and isolates converted paste from subsequent typing', t => {
-  const { view, key, paste, handlers, changes } = largeEditor(t, '甲旧乙', 1, 2);
+test('CodeMirror delegates plain/IME paste and isolates converted paste from subsequent typing', t => {
+  const { view, key, paste, handlers, changes } = editor(t, '甲旧乙', 1, 2);
   const rich = { 'text/html': '<strong>新</strong>', 'text/plain': '新' };
   assert.equal(paste({ 'text/plain': 'code' }), false);
   key('V', { ctrlKey: true, shiftKey: true });
@@ -177,8 +164,8 @@ test('large editor delegates plain/IME paste and isolates converted paste from s
   assert.equal(view.state.doc.toString(), '甲旧乙');
 });
 
-test('large editor publishes attachment bytes with the link once and checks the current drop target', t => {
-  const { view, host, props, changes, errors, paste } = largeEditor(t, '旧', 0, 1);
+test('CodeMirror publishes attachment bytes with the link once and checks the current drop target', t => {
+  const { view, host, props, changes, errors, paste } = editor(t, '旧', 0, 1);
   const files = [new File(['PNG'], '图.png', { type: 'image/png' })];
   props.allowAssets = false;
   assert.equal(paste({}, files), true);

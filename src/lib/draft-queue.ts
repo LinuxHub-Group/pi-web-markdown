@@ -42,7 +42,7 @@ export function createDraftQueue(onFailure: () => void) {
     }
     if (prev && draft === prev.draft && tab.abs === prev.abs && tab.root === prev.root
       && tab.file?.version === prev.file?.version && tab.assets === prev.assets) return;
-    if (typeof draft === "string" && draft.length <= LARGE_NOTE_THRESHOLD) {
+    if (draft.length <= LARGE_NOTE_THRESHOLD) {
       cancel(id);
       persist(tab);
       return;

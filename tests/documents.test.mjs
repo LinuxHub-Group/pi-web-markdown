@@ -23,9 +23,9 @@ function draftQueue(t) {
   return createDraftQueue(failed);
 }
 
-test('draft backup defers Text serialization and debounces large strings until 500 ms idle', async t => {
+test('draft backup defers large Text and string serialization until 500 ms idle', async t => {
   const queue = draftQueue(t);
-  const first = { ...opened(), draft: Text.of(['not yet serialized']) };
+  const first = { ...opened(), draft: Text.of(['not yet serialized', large]) };
   const stringify = t.mock.method(first.draft, 'toString');
   queue.update(first);
   t.mock.timers.tick(400);
@@ -64,13 +64,13 @@ test('continuous edits back up the latest draft within two seconds per open inst
 
 test('small drafts persist immediately; save, undo and close cancel pending backups and remove old records', async t => {
   const queue = draftQueue(t);
-  const small = { ...opened(), draft: large.slice(1) };
+  const small = { ...opened(), draft: Text.of([large.slice(1)]) };
   const pending = { ...small, draft: large };
   queue.update(pending);
   queue.update(small, pending);
-  assert.equal((await listDrafts(small.root))[0].content, small.draft);
+  assert.equal((await listDrafts(small.root))[0].content, large.slice(1));
   t.mock.timers.tick(2000);
-  assert.equal((await listDrafts(small.root))[0].content, small.draft);
+  assert.equal((await listDrafts(small.root))[0].content, large.slice(1));
   queue.update(pending, small);
   queue.update(savedTab(pending, large, saved), pending);
   const undo = { ...opened(), draft: large };
@@ -89,7 +89,7 @@ test('flush drains all pending backups once with the latest rename and post-save
   const original = { ...opened(), draft: large };
   const renamed = { ...original, abs: '/notes/renamed.md' };
   const updated = savedTab(renamed, 'B', saved);
-  const other = { ...opened(), draft: Text.of(['second', 'draft']) };
+  const other = { ...opened(), draft: Text.of(['second', large]) };
   const stringify = t.mock.method(other.draft, 'toString');
   queue.update(original);
   queue.update(renamed, original);
@@ -99,7 +99,7 @@ test('flush drains all pending backups once with the latest rename and post-save
   queue.flush();
   const records = await listDrafts(original.root);
   assert.equal(records.length, 2);
-  assert.equal(records.find(item => item.key === other.id).content, 'second\ndraft');
+  assert.equal(records.find(item => item.key === other.id).content, 'second\n' + large);
   const record = records.find(item => item.key === original.id);
   assert.equal(record.abs, renamed.abs);
   assert.equal(record.version, saved.version);

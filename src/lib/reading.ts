@@ -61,7 +61,7 @@ export function locateSource(source: DocumentText, line: number, query = "") {
     const row = source.line(requested);
     const column = row.text.indexOf(query);
     if (column >= 0) return { line: requested, start: row.from + column, end: row.from + column + query.length };
-    // An edited draft moved the hit. Use the same nearest-match fallback as the textarea.
+    // An edited draft moved the hit. Use the same nearest-match fallback as a string snapshot.
     return locateSource(source.toString(), requested, query);
   }
   const lines = source.replace(/\r\n?/g, "\n").split("\n");

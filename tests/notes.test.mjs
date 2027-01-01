@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EditorState } from '@codemirror/state';
-import { creationShortcut, documentMode, editableNote, LARGE_NOTE_THRESHOLD, needsVirtualEditor, noteName, textDirection } from '../src/lib/notes.ts';
+import { creationShortcut, documentMode, editableNote, LARGE_NOTE_THRESHOLD, noteName, textDirection } from '../src/lib/notes.ts';
 import { canSaveTab, documentString, editTab, observeFile, recoveredTab, rememberBaseline, savedTab, snapshot } from '../src/lib/documents.ts';
 
 const note = { abs: '/notes/test.md', content: '', kind: 'markdown', editable: true, version: 'initial' };
@@ -53,13 +53,10 @@ test('long-note direction keeps Chinese Markdown left-to-right without overridin
   assert.equal(textDirection(' '.repeat(4096) + 'שלום'), 'ltr');
 });
 
-test('256 Ki switches the renderer, not edit permissions; large recovered drafts never use textarea', () => {
+test('the snapshot threshold does not change edit permissions or view modes', () => {
   const atLimit = 'x'.repeat(LARGE_NOTE_THRESHOLD);
-  assert.equal(needsVirtualEditor(note, atLimit), false);
-  assert.equal(needsVirtualEditor(note, atLimit + '字'), true);
-  for (const content of [atLimit + 'x', 'x'.repeat(3 * 1024 * 1024)]) {
+  for (const content of ['', atLimit, atLimit + 'x', 'x'.repeat(3 * 1024 * 1024)]) {
     const big = { ...note, content };
-    assert.equal(needsVirtualEditor(big, 'shrunk'), true);
     assert.equal(editableNote(big), true);
     for (const mode of ['preview', 'source', 'split']) assert.equal(documentMode(big, mode), mode);
     assert.equal(documentMode({ ...big, editable: false }, 'source'), 'preview');

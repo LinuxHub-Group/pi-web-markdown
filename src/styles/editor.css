@@ -1,12 +1,4 @@
-/* Keep scrolling on the textarea, including in the fixed-width split pane. */
-.md-editor[wrap="off"] {
-  white-space: pre;
-  overflow-wrap: normal;
-  overflow-x: auto;
-}
-
-/* Let CodeMirror own the only scrollport. The viewport, not the whole
-   document, fills the same centered column as the native editor. */
+/* CodeMirror owns the only scrollport, including in the split pane. */
 .md-virtual-editor, .md-virtual-editor .cm-editor {
   width: 100%;
   min-width: 0;

@@ -6,8 +6,7 @@ import { clipboardAssets, type DraftAsset } from "./attachments.ts";
 import { detectIndentUnit, indentEdit, indentShortcut } from "./indent.ts";
 import { markdownPaste } from "./markdown-paste.ts";
 
-// Only the insertion carries bytes. Undo/redo edit the links while the tab
-// retains its pending assets, just like an ordinary change in the textarea.
+// Only insertion carries bytes. Undo/redo edit links; the tab retains pending assets.
 const insertedAssets = Annotation.define<DraftAsset[]>();
 
 function insert(view: EditorView, text: string, userEvent: string, assets?: DraftAsset[]) {
@@ -22,8 +21,7 @@ function indent(view: EditorView, unit: string, outdent: boolean) {
   const { from, to } = selection.main;
   const first = doc.lineAt(from);
   if (!outdent && to <= first.to) {
-    const edit = indentEdit(first.text, from - first.from, to - first.from, unit, false);
-    if (edit) insert(view, edit.text, "input.indent");
+    insert(view, unit, "input.indent");
     return;
   }
 

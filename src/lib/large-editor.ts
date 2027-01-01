@@ -41,7 +41,6 @@ export function mountEditor(host: HTMLElement, get: () => VirtualProps) {
   attributes();
   recordBaseline(previous);
   return {
-    get focusedSelection() { return view.hasFocus ? view.state.selection.main : null; },
     focus() { view.focus(); },
     scrollDOM: view.scrollDOM,
     get doc() { return view.state.doc; },

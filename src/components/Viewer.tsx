@@ -1,17 +1,16 @@
-import { memo, type MouseEvent, type ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { VirtualEditor, type EditorHandoff } from "./VirtualEditor";
+import { memo, type MouseEvent, type ReactNode, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { VirtualEditor } from "./VirtualEditor";
 import { documentString, type DocumentText } from "@/lib/documents";
 import { previewSections, SECTION_THRESHOLD } from "@/lib/preview-sections";
 import { SectionedPreview } from "./SectionedPreview";
 import { revealFragment } from "@/lib/preview-window";
-import { useBlobUrl, useEditorInput, type AttachmentProps } from "@/hooks/useAttachments";
+import { useBlobUrl, type AttachmentProps } from "@/hooks/useAttachments";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
 import { PlantUmlBlock } from "./PlantUmlBlock";
 import { ReadOnlySource } from "./ReadOnlySource";
 import { label } from "@/lib/ui-labels";
-import { applyIndent, detectIndentUnit, indentShortcut } from "@/lib/indent";
 import { encodeFilePathForApi, getFileDirectory } from "@/lib/file-paths";
 import { resolveLocalFileHref, resolveReaderFileLink, shouldOpenLocalFileInApp } from "@/lib/file-links";
 import {
@@ -22,13 +21,13 @@ import {
   preparePreview,
 } from "@/lib/markdown";
 import { isPlantUmlLang } from "@/lib/plantuml";
-import { AUTO_DIRECTION_LIMIT, needsVirtualEditor, textDirection } from "@/lib/notes";
+import { LARGE_NOTE_THRESHOLD } from "@/lib/notes";
 import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import type { FilePayload } from "@/types";
 import type { DraftAsset } from "@/lib/attachments";
 import "@/styles/editor.css";
 
-interface ViewerProps extends Omit<AttachmentProps, "onChange"> {
+interface ViewerProps extends AttachmentProps {
   onChange: (text: DocumentText, assets?: DraftAsset[]) => void;
   file: FilePayload;
   mode: "preview" | "source" | "split";
@@ -60,17 +59,17 @@ function rawUrl(absPath: string): string {
 function MarkdownPreview({ file, content, rootDir, onOpenFile, assets, mode }: ViewerProps) {
   // Delay only the preview, never the editor, the dirty flag or a manual save.
   const [settled, setSettled] = useState(content);
-  const live = mode === "split" && typeof content !== "string";
+  const delay = mode === "split" && content.length > LARGE_NOTE_THRESHOLD && typeof content !== "string";
   useEffect(() => {
-    if (!live) {
-      if (mode === "split" && needsVirtualEditor(file, content)) setSettled(content);
+    if (!delay) {
+      setSettled(content);
       return;
     }
     const timer = window.setTimeout(() => setSettled(content), 300);
     return () => window.clearTimeout(timer);
-  }, [content, live, mode, file]);
-  const deferred = useDeferredValue(live ? settled : content);
-  const preview = mode === "split" && (live || content.length >= SECTION_THRESHOLD) ? deferred : content;
+  }, [content, delay]);
+  const deferred = useDeferredValue(delay ? settled : content);
+  const preview = mode === "split" && content.length >= SECTION_THRESHOLD ? deferred : content;
   const text = documentString(preview);
   return <PreviewBody directory={getFileDirectory(file.abs)} content={text} rootDir={rootDir} onOpenFile={onOpenFile} assets={assets} />;
 }
@@ -155,103 +154,20 @@ const PreviewBody = memo(function PreviewBody({ directory: markdownDirectory, co
   );
 });
 
-function SourceEditor(props: ViewerProps & { content: string; handoff: EditorHandoff }) {
-  const { content, editable, file, locale, wrapLines = true } = props;
-  const markdown = file.kind === "markdown";
-  const tabReleased = useRef(false);
-  // Sample the draft on first Tab (including pasted code), not every keystroke.
-  // Keep the unit stable across repeated indentation until the baseline changes.
-  const indent = useRef<{ version?: string; unit: string } | null>(null);
-  const { ref, change, composing, plainPaste, onPaste, onDragOver, onDrop } = useEditorInput(props, markdown);
-  const { handoff } = props;
-  useLayoutEffect(() => {
-    const editor = ref.current!;
-    const caret = handoff.current;
-    handoff.current = null;
-    if (caret && document.activeElement === document.body) {
-      editor.focus({ preventScroll: true });
-      editor.setSelectionRange(caret.from, caret.to);
-    }
-    return () => {
-      if (document.activeElement === editor) handoff.current = { from: editor.selectionStart, to: editor.selectionEnd };
-    };
-  }, [ref, handoff]);
-  const dir = useMemo(() => content.length > AUTO_DIRECTION_LIMIT ? textDirection(content) : "auto", [content]);
-  return (
-    <div className="md-editor-wrap">
-      <textarea
-        className="md-editor"
-        ref={ref}
-        data-drop-id={editable && markdown ? props.documentId : undefined}
-        value={content}
-        readOnly={!editable}
-        onChange={(event) => change(event.target.value)}
-        onCompositionStart={() => { composing.current = true; }}
-        onCompositionEnd={() => { composing.current = false; }}
-        onFocus={() => { tabReleased.current = false; }}
-        onKeyDown={(event) => {
-          plainPaste.current = (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v";
-          const editor = event.currentTarget;
-          if (editor.readOnly || !markdown) return;
-          const action = indentShortcut(event.nativeEvent, composing.current, tabReleased.current);
-          if (!action) return;
-          event.preventDefault();
-          if (action === "release") {
-            tabReleased.current = true;
-            return;
-          }
-          if (!indent.current || indent.current.version !== file.version) {
-            indent.current = { version: file.version, unit: detectIndentUnit(editor.value) };
-          }
-          applyIndent(editor, indent.current.unit, action === "outdent", change);
-        }}
-        onKeyUp={() => { plainPaste.current = false; }}
-        onBlur={() => { plainPaste.current = false; composing.current = false; }}
-        onPaste={onPaste}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        autoComplete="off"
-        wrap={wrapLines ? "soft" : "off"}
-        dir={dir}
-        aria-label={label(locale, "md.editorLabel")}
-      />
-    </div>
-  );
-}
-
-function EditorPane(props: ViewerProps) {
-  // This ref survives crossing the size threshold, but not a tab/view switch.
-  const handoff: EditorHandoff = useRef(null);
-  return (
-    <div className="md-source-wrap md-source-editor-wrap">
-      {typeof props.content !== "string" || needsVirtualEditor(props.file, props.content)
-        ? <VirtualEditor {...props} handoff={handoff} />
-        : <SourceEditor {...props} content={props.content} handoff={handoff} />}
-    </div>
-  );
-}
-
 export function Viewer(props: ViewerProps) {
   const { file, mode, locale } = props;
-  const editor = <EditorPane {...props} />;
-
   if (file.kind === "markdown") {
-    if (!props.editable) return <MarkdownPreview {...props} />;
+    if (!props.editable || mode === "preview") return <MarkdownPreview {...props} />;
+    const editor = <div className="md-source-wrap md-source-editor-wrap"><VirtualEditor {...props} /></div>;
     if (mode === "source") return editor;
-    if (mode === "split") {
-      return (
-        <div className="md-split">
-          <div className="md-split-pane md-split-preview">
-            <MarkdownPreview {...props} />
-          </div>
-          <div className="md-split-pane md-split-source">{editor}</div>
+    return (
+      <div className="md-split">
+        <div className="md-split-pane md-split-preview">
+          <MarkdownPreview {...props} />
         </div>
-      );
-    }
-    return <MarkdownPreview {...props} />;
+        <div className="md-split-pane md-split-source">{editor}</div>
+      </div>
+    );
   }
 
   if (file.kind === "text") {

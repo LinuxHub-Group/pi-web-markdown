@@ -1,12 +1,7 @@
 import type { FilePayload, ViewMode } from "../types";
 
-// A rendering threshold in UTF-16 units, not a write permission or byte limit.
+// Delay expensive snapshots above this UTF-16 length; all editable notes use CodeMirror.
 export const LARGE_NOTE_THRESHOLD = 256 * 1024;
-
-export function needsVirtualEditor(file: FilePayload | null, text: string | { length: number }): boolean {
-  // Keep a shrinking draft on its existing editor until it is saved.
-  return typeof text !== "string" || text.length > LARGE_NOTE_THRESHOLD || (file?.content?.length ?? 0) > LARGE_NOTE_THRESHOLD;
-}
 
 /** A Markdown renderer is not a write grant. Fail closed for old servers too. */
 export function editableNote(file: FilePayload | null | undefined): boolean {
@@ -23,11 +18,6 @@ export function documentMode(file: FilePayload | null, preferred: ViewMode): Vie
 export function wrapsByDefault(file: FilePayload | null): boolean {
   return file?.kind === "markdown" || /\.(?:txt|rst|adoc)$/i.test(file?.name ?? "");
 }
-
-// Chromium runs one bidi pass over the whole textarea for `dir="auto"`; on a
-// multi-megabyte note that pass never finishes. Above this size choose the
-// direction from the first strong character instead.
-export const AUTO_DIRECTION_LIMIT = 64 * 1024;
 
 export function textDirection(text: string): "ltr" | "rtl" {
   // Skip Markdown punctuation, digits and BOM. Only test the first letter or

@@ -116,14 +116,13 @@ test('large, very tall and minified files keep the entire source in one plain co
   assert.ok(safe.includes(`<code>header\n${hugeLine}\ntail</code>`));
 });
 
-test('editor changes only soft wrapping in source and split, retaining the native textarea and drop target', () => {
+test('small notes in both wrap modes mount the lazy editor, with no drop target before it is ready', () => {
   const content = '# Title\n\n```ts\n' + 'x'.repeat(2000) + '\n```';
   for (const mode of ['source', 'split']) {
     for (const wrapLines of [true, false]) {
       const html = render(content, { name: 'test.md', kind: 'markdown', editable: true, mode, wrapLines });
-      assert.ok(html.includes(`wrap="${wrapLines ? 'soft' : 'off'}"`));
-      assert.ok(html.includes('data-drop-id="test"'));
-      assert.ok(html.includes(`>${content}</textarea>`));
+      assert.match(html, /class="md-virtual-editor"/);
+      assert.doesNotMatch(html, /<textarea|data-drop-id/);
       assert.equal(html.includes('md-split-preview'), mode === 'split');
       assert.equal(html.includes('md-split-source'), mode === 'split');
       assert.doesNotMatch(html, /md-readonly-source/);
@@ -131,12 +130,13 @@ test('editor changes only soft wrapping in source and split, retaining the nativ
   }
 });
 
-test('native source keeps auto for small notes and uses the correct direction for longer notes', () => {
-  const options = { name: 'test.md', kind: 'markdown', editable: true };
-  const body = '\n' + 'x'.repeat(64 * 1024);
-  assert.match(render('# 电机', options), /<textarea [^>]*dir="auto"/);
-  assert.match(render('# 电机控制实验报告' + body, options), /<textarea [^>]*dir="ltr"/);
-  assert.match(render('# العربية' + body, options), /<textarea [^>]*dir="rtl"/);
+test('empty and threshold-sized notes use the same single editor host as long files', () => {
+  const options = { name: 'test.md', kind: 'markdown', editable: true, mode: 'source' };
+  for (const size of [0, 256 * 1024 - 1, 256 * 1024, 256 * 1024 + 1]) {
+    const html = render('字'.repeat(size), options);
+    assert.equal(html.match(/class="md-virtual-editor"/g)?.length, 1);
+    assert.doesNotMatch(html, /<textarea|字/);
+  }
 });
 
 test('large source and split mount a lazy virtual editor instead of embedding the document in a textarea', () => {
@@ -166,8 +166,8 @@ test('long preview and split mount only the first group, preserving inert text a
     assert.doesNotMatch(html, /<script/);
     const tables = html.match(/<table/g)?.length;
     assert.ok(tables > 0 && tables < 10);
-    assert.equal(html.match(/TIM1_CCR4/g).length, mode === 'preview' ? 1 : 2);
-    assert.equal(html.includes('<textarea'), mode === 'split');
+    assert.equal(html.match(/TIM1_CCR4/g).length, 1);
+    assert.equal(html.includes('md-virtual-editor'), mode === 'split');
   }
 });
 
@@ -182,8 +182,8 @@ test('compatible Markdown always previews; editable .md retains source, split an
   }
   for (const mode of ['source', 'split', 'preview']) {
     const html = render('# Heading', { ...markdown, mode, name: 'note.md', editable: true });
-    assert.equal(html.includes('<textarea'), mode !== 'preview');
-    assert.equal(html.includes('data-drop-id="test"'), mode !== 'preview');
+    assert.equal(html.includes('md-virtual-editor'), mode !== 'preview');
+    assert.doesNotMatch(html, /<textarea|data-drop-id/);
     assert.equal(html.includes('<h1'), mode !== 'source');
   }
 });

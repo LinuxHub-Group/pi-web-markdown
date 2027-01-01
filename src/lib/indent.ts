@@ -40,7 +40,7 @@ function indentDelta(value: string, at: number, unit: string, outdent: boolean) 
   return -size;
 }
 
-// Textarea offsets are UTF-16 with LF line endings. Return a single replacement
+// Offsets are UTF-16 with LF line endings. Return a single replacement
 // and the new endpoints, retaining partial selections (even inside an indent).
 export function indentEdit(value: string, from: number, to: number, unit: string, outdent: boolean) {
   if (!outdent && !value.slice(from, to).includes("\n")) {
@@ -69,25 +69,4 @@ export function indentEdit(value: string, from: number, to: number, unit: string
     if (at === last) break;
   }
   return !text && end === start ? null : { start, end, text, from: nextFrom, to: nextTo };
-}
-
-export function applyIndent(editor: HTMLTextAreaElement, unit: string, outdent: boolean, change: (value: string) => void) {
-  const edit = indentEdit(editor.value, editor.selectionStart, editor.selectionEnd, unit, outdent);
-  if (!edit) return;
-  const direction = editor.selectionDirection;
-  editor.setSelectionRange(edit.start, edit.end);
-  // Like paste, use a single native edit for undo and let React receive input.
-  // Removing the only indent on a blank line needs delete, not empty insertText.
-  const doc = editor.ownerDocument;
-  let applied = false;
-  try {
-    applied = doc.activeElement === editor && (edit.text
-      ? doc.execCommand("insertText", false, edit.text)
-      : doc.execCommand("delete"));
-  } catch { /* Browser without editing commands. */ }
-  if (!applied) {
-    editor.setRangeText(edit.text, edit.start, edit.end, "end");
-    change(editor.value);
-  }
-  editor.setSelectionRange(edit.from, edit.to, direction);
 }
